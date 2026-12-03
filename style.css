@@ -1,0 +1,82 @@
+#fs-overlay-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background-color: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999999;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+#fs-overlay-modal {
+  background-color: #121417;
+  color: #ffffff;
+  width: 480px;
+  max-width: 92vw;
+  min-height: 300px;
+  border-radius: 12px;
+  border: 1px solid #2c313a;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+#fs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #242830;
+  padding-bottom: 14px;
+}
+
+#fs-logo {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #f97316;
+}
+
+#fs-close-btn {
+  background: transparent;
+  border: none;
+  color: #9ca3af;
+  font-size: 20px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+#fs-close-btn:hover {
+  color: #ffffff;
+}
+
+#fs-content {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 32px 0;
+}
+
+#fs-content h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: #f3f4f6;
+}
+
+#fs-footer {
+  border-top: 1px solid #242830;
+  padding-top: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #9ca3af;
+  line-height: 1.5;
+}
