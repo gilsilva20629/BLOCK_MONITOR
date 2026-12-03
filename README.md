@@ -1,7 +1,7 @@
 
 cole-a o BookMakerlet no campo URL de um novo favorito no navegador, substituindo SEU_USUARIO.github.io/SEU_REPOSITORIO pelo endereço real da sua hospedagem
 
-BookMakerlet: javascript:(function(){var s=document.createElement('script');s.src='https://SEU_USUARIO.github.io/SEU_REPOSITORIO/script.js?v='+Date.now();document.body.appendChild(s);})();   
+BookMakerlet: javascript:(function(){var s=document.createElement('script');s.src='https://https://gilsilva20629.github.io/BLOCK_MONITOR/script.js?v='+Date.now();document.body.appendChild(s);})();   
 
 
 Configurações Necessárias para Publicar
