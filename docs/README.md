@@ -1,49 +1,75 @@
 # 🚛 FleetSystems — Block Monitor (V0.1)
 
-Ferramenta de sobreposição de interface (*Bookmarklet + DOM Overlay*) projetada para rodar dentro de portais web já autenticados, reaproveitando a sessão ativa do navegador sem necessidade de login adicional ou backend intermediário.
+Ferramenta de sobreposição de interface (*Bookmarklet + DOM Overlay*) que roda dentro de portais web já autenticados. Ela reaproveita a sessão ativa do navegador, sem login adicional e sem backend.
 
-* **URL de Hospedagem:** `https://gilsilva20629.github.io/BLOCK_MONITOR/`
+* **URL de hospedagem:** `https://gilsilva20629.github.io/BLOCK_MONITOR/`
 * **Autor:** Gilberto Oliveira (`LNR-04`)
 
 ---
 
-## 📁 Estrutura do Projeto
+## 📁 Estrutura do projeto
 
 ```text
 BLOCK_MONITOR/
-├── index.html      # Página de visualização/teste direto da interface
-├── style.css       # Estilos da janela modal sobreposta (isolados por prefixo #fs-)
-├── script.js       # Motor de injeção do CSS e renderização do modal no DOM
-├── README.md       # Documentação principal e guia de instalação
-├── DECISIONS.md    # Registro das decisões técnicas e arquiteturais
-├── AI_GUIDE.md     # Regras e contexto técnico para assistentes de IA
-└── CHANGELOG.md    # Histórico de versões e entregas
+├── index.html        # Página para testar a interface diretamente
+├── style.css         # Estilos do modal (isolados pelo prefixo fs-)
+├── script.js         # Injeta o CSS e desenha o modal na página
+└── docs/
+    ├── README.md     # Este arquivo: instalação e uso
+    ├── DECISIONS.md  # Decisões técnicas e o motivo de cada uma
+    ├── AI_GUIDE.md   # Regras e contexto para assistentes de IA
+    └── CHANGELOG.md  # Histórico de versões
+```
 
-Como Instalar e Usar (Passo a Passo)
-1. Ativar a Barra de Favoritos
-No navegador (Chrome, Edge ou Brave), pressione Ctrl + Shift + B para exibir a barra de favoritos.
+---
 
-2. Criar o Favorito Executável (Bookmarklet)
-Clique com o botão direito na barra de favoritos e selecione Adicionar página... (ou Adicionar favorito).
+## 🚀 Como instalar e usar
 
-No campo Nome, digite: 🚛 FleetSystems
+### 1. Mostrar a barra de favoritos
 
-No campo URL, cole exatamente o código abaixo: javascript:(function(){var s=document.createElement('script');s.src='[https://gilsilva20629.github.io/BLOCK_MONITOR/script.js?v='+Date.now();document.body.appendChild(s](https://gilsilva20629.github.io/BLOCK_MONITOR/script.js?v='+Date.now();document.body.appendChild(s));})();
+No Chrome, Edge ou Brave, pressione `Ctrl + Shift + B`.
 
-3. Executar no Portal
-Acesse o portal web desejado e faça login normalmente.
+### 2. Criar o favorito
 
-Clique no favorito 🚛 FleetSystems na barra superior.
+1. Clique com o botão direito na barra de favoritos e escolha **Adicionar página...** (ou **Adicionar favorito**).
+2. No campo **Nome**, digite: `🚛 FleetSystems`
+3. No campo **URL**, cole exatamente o código abaixo, em uma única linha:
 
-A janela modal do Block Monitor V0.1 será aberta sobre a tela atual.
+```text
+javascript:(function(){var s=document.createElement('script');s.src='https://gilsilva20629.github.io/BLOCK_MONITOR/script.js?v='+Date.now();document.head.appendChild(s);})();
+```
 
-Para fechar, clique no botão × no canto superior direito ou clique na área escura fora da janela.
+> Cole somente o código do bloco acima. O endereço `https://` deve aparecer **uma única vez**.
 
-🛠️ Como Atualizar o Sistema
-Não é necessário alterar o favorito salvo nos navegadores após atualizar o código:
+### 3. Usar no portal
 
-Edite os arquivos (script.js ou style.css) no repositório e faça o push para a branch main.
+1. Abra o portal e faça login normalmente.
+2. Clique no favorito **🚛 FleetSystems**.
+3. O modal do Block Monitor abre sobre a tela atual.
+4. Para fechar, clique no `×` ou na área escura fora da janela.
 
-O GitHub Pages atualizará os arquivos automaticamente.
+---
 
-O parâmetro ?v=+Date.now() presente no favorito força o navegador a baixar sempre a versão mais recente, ignorando o cache antigo.
+## 🛠️ Como atualizar
+
+Não é preciso mexer no favorito depois de atualizar o código:
+
+1. Edite `script.js` ou `style.css` no repositório e faça o push para a branch `main`.
+2. O GitHub Pages publica os arquivos automaticamente.
+3. O `?v=` + `Date.now()` do favorito força o navegador a baixar sempre a versão mais recente.
+
+---
+
+## 🔎 Se não abrir
+
+1. Pressione `F12` e abra a aba **Console**.
+2. Clique no favorito e leia a mensagem de erro.
+3. `ERR_NAME_NOT_RESOLVED` quase sempre significa que o endereço do favorito foi colado errado (por exemplo, com `https://` duas vezes). Apague o campo URL e cole o código de novo.
+
+---
+
+## 📚 Documentação
+
+* [DECISIONS.md](DECISIONS.md): por que o projeto foi feito assim
+* [AI_GUIDE.md](AI_GUIDE.md): regras para assistentes de IA
+* [CHANGELOG.md](CHANGELOG.md): o que mudou em cada versão
