@@ -6,10 +6,24 @@ Todas as alterações notáveis deste projeto são registradas neste arquivo.
 
 ## [Não lançado]
 
+### Adicionado
+* **Monitor em Python (v0.2):** cruza a aba `top_10` com as ATs de hoje no SPX, pelo Driver ID.
+* **Alertas por e-mail:** opção `--enviar`, com um e-mail por Agency e sem repetir o mesmo motorista na mesma AT no dia. O envio real ainda não tem teste registrado.
+* **Destinatários:** lidos da aba `Contatos`, por Hub e Agency.
+* **Etiqueta `[SOCORRO]`:** marca ATs sem veículo planejado e sem número de paradas.
+* **Testes locais:** 33 testes, sem acesso ao SPX e sem envio.
+* **Pasta `V0.1/`:** versão publicada do favorito.
+
+### Segurança
+* O e-mail do remetente saiu do código e passou para `dados/remetente.txt`, fora do Git.
+* A pasta `docs/context/` passou a ficar fora do Git.
+
 ### Corrigido
 * **README:** o código do favorito estava com um link markdown dentro dele, o que gerava uma URL quebrada (`https://https//...`) e o erro `ERR_NAME_NOT_RESOLVED`. O código agora está em um bloco simples.
 
 ### Alterado
+* **Documentação atualizada:** os quatro documentos agora cobrem o monitor em Python e o favorito.
+* **Favorito:** o README aponta para a pasta `V0.1/`.
 * **Documentação reorganizada:** `README.md` com a estrutura real de pastas e a seção "Se não abrir"; `DECISIONS.md` sem as sobras de formatação do início; `AI_GUIDE.md` com o mapa da documentação.
 
 ---

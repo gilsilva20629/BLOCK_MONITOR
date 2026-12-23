@@ -1,9 +1,15 @@
-# 🚛 FleetSystems — Block Monitor (V0.1)
+# 🚛 FleetSystems: Block Monitor
 
-Ferramenta de sobreposição de interface (*Bookmarklet + DOM Overlay*) que roda dentro de portais web já autenticados. Ela reaproveita a sessão ativa do navegador, sem login adicional e sem backend.
+O Block Monitor verifica se um motorista da lista de ofensores de performance foi escalado para uma AT de hoje no SPX e pode avisar por e-mail.
 
-* **URL de hospedagem:** `https://gilsilva20629.github.io/BLOCK_MONITOR/`
-* **Autor:** Gilberto Oliveira (`LNR-04`)
+O repositório tem duas partes independentes:
+
+| Parte | O que faz hoje | Arquivos |
+|---|---|---|
+| **Monitor em Python** (v0.2) | Cruza a lista de ofensores com as ATs do dia e gera os alertas | `monitor_spx.py` e módulos |
+| **Favorito do navegador** (V0.1) | Abre uma janela com o título sobre o portal. Ainda não mostra dados | `script.js`, `style.css`, `V0.1/` |
+
+**Autor:** Gilberto Oliveira (`LNR-04`)
 
 ---
 
@@ -11,60 +17,116 @@ Ferramenta de sobreposição de interface (*Bookmarklet + DOM Overlay*) que roda
 
 ```text
 BLOCK_MONITOR/
-├── index.html        # Página para testar a interface diretamente
-├── style.css         # Estilos do modal (isolados pelo prefixo fs-)
-├── script.js         # Injeta o CSS e desenha o modal na página
-└── docs/
-    ├── README.md     # Este arquivo: instalação e uso
-    ├── DECISIONS.md  # Decisões técnicas e o motivo de cada uma
-    ├── AI_GUIDE.md   # Regras e contexto para assistentes de IA
-    └── CHANGELOG.md  # Histórico de versões
+├── monitor_spx.py      # Programa principal: navegador, filtros, leitura e opções
+├── conferencia.py      # Confere as ATs e cruza pelo Driver ID
+├── destinatarios.py    # Escolhe quem recebe cada alerta
+├── alertas.py          # Monta o alerta e evita repetição no mesmo dia
+├── gmail_monitor.py    # Autorização e envio pelo Gmail
+├── diagnosticar.py     # Investiga os filtros do portal
+├── test_monitor.py     # Testes sem acesso ao SPX e sem envio
+├── requirements.txt    # Bibliotecas do Python
+├── index.html          # Página de teste do favorito
+├── script.js           # Favorito: versão de trabalho
+├── style.css           # Favorito: estilos
+├── V0.1/               # Favorito: versão publicada
+└── docs/               # Documentação
 ```
+
+Estas pastas ficam só no computador e nunca vão para o Git: `dados/`, `logs/`, `perfil_navegador/`, `diagnostico/`, `img/`, `env/` e `docs/context/`.
 
 ---
 
-## 🚀 Como instalar e usar
+## 🐍 Monitor em Python
 
-### 1. Mostrar a barra de favoritos
+### Como funciona
 
-No Chrome, Edge ou Brave, pressione `Ctrl + Shift + B`.
+1. Lê os motoristas da aba `top_10` no Google Sheets, com a sessão do navegador.
+2. Abre a lista de atribuições do SPX e filtra a Data de Entrega de ontem até hoje.
+3. Consulta os status `Complete` e `Assigned`, um de cada vez.
+4. Mantém só as ATs com a data de hoje no número.
+5. Cruza pelo Driver ID, nunca pelo nome.
+6. Com `--enviar`, manda um e-mail por Agency aos contatos ativos da aba `Contatos`.
 
-### 2. Criar o favorito
+Se algo não puder ser confirmado, o resultado é `INCONCLUSIVO` ou `PARCIAL`. Isso não significa que o Hub está livre de ocorrências.
 
-1. Clique com o botão direito na barra de favoritos e escolha **Adicionar página...** (ou **Adicionar favorito**).
-2. No campo **Nome**, digite: `🚛 FleetSystems`
-3. No campo **URL**, cole exatamente o código abaixo, em uma única linha:
+### Instalar
+
+Requer Windows e Google Chrome. Na pasta do projeto, pelo PowerShell:
+
+```powershell
+python -m venv env
+.\env\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### Configurar a pasta `dados/`
+
+| Arquivo | Conteúdo |
+|---|---|
+| `hubs.json` | Códigos, nomes e grupos de Hubs |
+| `planilha.txt` | Só o identificador da planilha |
+| `remetente.txt` | Só o e-mail que envia os alertas. Sem este arquivo, o programa não abre |
+| `gmail_cliente.json` | Cliente OAuth do Google para computador. Necessário só para enviar |
+
+O Windows pode esconder o final `.txt`. Confira se o arquivo não ficou como `remetente.txt.txt`.
+
+### Usar
+
+```powershell
+.\env\Scripts\python.exe monitor_spx.py --dev
+```
+
+| Opção | O que faz |
+|---|---|
+| (nenhuma) | Consulta o LRN04 com o navegador invisível e registra os totais. Não envia |
+| `--dev` | Mostra o navegador e as ocorrências no terminal. Não envia. Use também para fazer login |
+| `--hubs LRN04` | Escolhe os Hubs. Aceita códigos, grupos de `1` a `4` ou `all` |
+| `--autorizar-gmail` | Autoriza a conta do Gmail. Não envia |
+| `--enviar` | **Envia e-mails reais** |
+| `--senha-app` | Alternativa ao OAuth, usada junto com `--enviar` |
+| `--exportar` | Usa a exportação do SPX em vez da tabela |
+| `--diagnostico` | Testa os filtros sem consultar a planilha |
+
+### Testar
+
+```powershell
+.\env\Scripts\python.exe -m unittest test_monitor
+```
+
+### Limitações conhecidas
+
+- O envio real pelo Gmail ainda não tem teste registrado.
+- Não há agendamento. A execução é manual.
+- O login pode expirar. Nesse caso, rode com `--dev`.
+- Mudanças no portal SPX podem interromper a leitura.
+
+---
+
+## ⭐ Favorito do navegador
+
+### Instalar
+
+1. Mostre a barra de favoritos com `Ctrl + Shift + B`.
+2. Clique nela com o botão direito e escolha **Adicionar página...**.
+3. No campo **Nome**, digite `🚛 FleetSystems`.
+4. No campo **URL**, cole o código abaixo em uma única linha:
 
 ```text
-javascript:(function(){var s=document.createElement('script');s.src='https://gilsilva20629.github.io/BLOCK_MONITOR/script.js?v='+Date.now();document.head.appendChild(s);})();
+javascript:(function(){var s=document.createElement('script');s.src='https://gilsilva20629.github.io/BLOCK_MONITOR/V0.1/script.js?v='+Date.now();document.head.appendChild(s);})();
 ```
 
-> Cole somente o código do bloco acima. O endereço `https://` deve aparecer **uma única vez**.
+O `V` de `V0.1` precisa ser maiúsculo, e `https://` deve aparecer uma única vez.
 
-### 3. Usar no portal
+### Usar
 
-1. Abra o portal e faça login normalmente.
-2. Clique no favorito **🚛 FleetSystems**.
-3. O modal do Block Monitor abre sobre a tela atual.
-4. Para fechar, clique no `×` ou na área escura fora da janela.
+Abra o portal, faça login e clique no favorito. Para fechar, clique no `×` ou na área escura.
 
----
+### Atualizar
 
-## 🛠️ Como atualizar
+Os arquivos da raiz são a versão de trabalho. Para publicar uma versão, copie `script.js` e `style.css` para uma pasta nova e mude o endereço no favorito. A pasta antiga fica guardada.
 
-Não é preciso mexer no favorito depois de atualizar o código:
+### Se não abrir
 
-1. Edite `script.js` ou `style.css` no repositório e faça o push para a branch `main`.
-2. O GitHub Pages publica os arquivos automaticamente.
-3. O `?v=` + `Date.now()` do favorito força o navegador a baixar sempre a versão mais recente.
-
----
-
-## 🔎 Se não abrir
-
-1. Pressione `F12` e abra a aba **Console**.
-2. Clique no favorito e leia a mensagem de erro.
-3. `ERR_NAME_NOT_RESOLVED` quase sempre significa que o endereço do favorito foi colado errado (por exemplo, com `https://` duas vezes). Apague o campo URL e cole o código de novo.
+Aperte `F12`, abra a aba **Console** e clique no favorito. `ERR_NAME_NOT_RESOLVED` quase sempre indica endereço colado errado.
 
 ---
 
