@@ -1,3 +1,11 @@
 env/
 logs/
 tests/
+perfil_navegador/
+__pycache__/
+dados/
+diagnostico/
+img/
+*.xlsx
+*.csv
+docs/context/

@@ -1,0 +1,1 @@
+No início de cada sessão neste projeto, consulte docs/context/CONTEXTO_BLOCK_MONITOR.md e priorize a seção mais recente. Essa leitura está previamente autorizada e dispensa a confirmação "pronto.".
