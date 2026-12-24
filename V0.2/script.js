@@ -1,4 +1,4 @@
-// FleetSystems V0.2 (candidata): tela inicial e mini app Block Monitor
+// FleetSystems V0.2: tela inicial e mini app Block Monitor
 // Lê os arquivos (CSV ou ZIP) no próprio navegador. Nada é enviado nem guardado.
 (function () {
   if (document.getElementById("fs-overlay-backdrop")) {
@@ -27,10 +27,11 @@
     }
   }
 
-  // Devolve os CSV de dentro de um ZIP: [{ nome, data, bytes }]
-  async function abrirZip(bytes) {
+  const estragado = () => new Falha("o ZIP está incompleto ou danificado.");
+
+  // Devolve os CSV de dentro de um ZIP, ainda compactados
+  function abrirZip(bytes) {
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const estragado = () => new Falha("o ZIP está incompleto ou danificado.");
     try {
       // O índice do ZIP fica no fim do arquivo
       let fim = bytes.length - 22;
@@ -61,13 +62,9 @@
 
         if (v.getUint32(local, true) !== 0x04034b50) throw estragado();
         const inicio = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-        let conteudo = bytes.subarray(inicio, inicio + compactado);
-        if (metodo === 8) {
-          const fluxo = new Blob([conteudo]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-          conteudo = new Uint8Array(await new Response(fluxo).arrayBuffer());
-        }
-        if (conteudo.length !== tamanho) throw estragado();
-        csvs.push({ nome, data, bytes: conteudo });
+        const conteudo = bytes.subarray(inicio, inicio + compactado);
+        if (conteudo.length !== compactado) throw estragado();
+        csvs.push({ nome, data, tamanho, compactado: metodo === 8, blob: new Blob([conteudo]) });
       }
       if (!csvs.length) throw new Falha("não há CSV dentro. Escolha um CSV ou um ZIP com CSV.");
       return csvs;
@@ -82,97 +79,201 @@
       if (ehZip(bytes)) throw new Falha("é um arquivo do Excel ou ZIP. Use o formato CSV.");
       return lerTop(decodificar(bytes));
     } catch (e) {
-      if (e instanceof Falha) e.message = "Arquivo da top_10: " + e.message;
+      if (e instanceof Falha) e.message = "Arquivo de ofensores: " + e.message;
       throw e;
     }
   }
 
-  // Junta as ATs de todos os arquivos do SPX. Lê do mais recente para o mais
-  // antigo e fica com a primeira ocorrência, então vale o arquivo mais recente
-  async function lerSpx(arquivos) {
-    const ordem = [...arquivos].sort((a, b) => b.lastModified - a.lastModified);
-    const ats = new Map();
-    let csvs = 0, repetidas = 0;
-    for (const arquivo of ordem) {
+  class Cancelado extends Error {}
+
+  // Devolve a vez para a tela, que assim consegue mexer a barra e o Cancelar.
+  // setTimeout não serve: fica muito lento quando o usuário muda de aba
+  const respirar = () => new Promise((ok) => {
+    const canal = new MessageChannel();
+    canal.port1.onmessage = () => { canal.port1.close(); ok(); };
+    canal.port2.postMessage(0);
+  });
+
+  // Lê um CSV do SPX aos poucos. Na memória ficam só as ATs, nunca o arquivo inteiro
+  async function lerParte(parte, avancar, cancelado) {
+    // Se não for UTF-8, começa de novo como windows-1252
+    for (const codificacao of ["utf-8", "windows-1252"]) {
+      const texto = new TextDecoder(codificacao, { fatal: codificacao === "utf-8" });
+      const ats = new Map();
+      const leitor = leitorDeAts(ats);
+      let lidos = 0, saidos = 0, pausa = performance.now(), outraCodificacao = false;
+
+      let fluxo = parte.blob.stream().pipeThrough(new TransformStream({
+        transform(pedaco, saida) { lidos += pedaco.length; saida.enqueue(pedaco); },
+      }));
+      if (parte.compactado) fluxo = fluxo.pipeThrough(new DecompressionStream("deflate-raw"));
+      const fonte = fluxo.getReader();
       try {
-        const bytes = await lerBytes(arquivo);
-        const partes = ehZip(bytes) ? await abrirZip(bytes) : [{ nome: "", data: 0, bytes }];
+        for (;;) {
+          let pedaco;
+          try {
+            pedaco = await fonte.read();
+          } catch (erro) {
+            throw parte.nome ? estragado() : new Falha("não foi possível ler. Escolha o arquivo de novo.");
+          }
+          if (cancelado()) throw new Cancelado();
+          let trecho;
+          try {
+            trecho = pedaco.done ? texto.decode() : texto.decode(pedaco.value, { stream: true });
+          } catch (erro) {
+            outraCodificacao = true;
+            break;
+          }
+          leitor.receber(trecho);
+          if (pedaco.done) break;
+          saidos += pedaco.value.length;
+          if (performance.now() - pausa > 40) {
+            avancar(lidos);
+            await respirar();
+            pausa = performance.now();
+          }
+        }
+      } finally {
+        fonte.cancel().catch(() => {});
+      }
+      if (outraCodificacao) continue;
+      if (saidos !== parte.tamanho) throw parte.nome ? estragado() : new Falha("não foi possível ler inteiro. Escolha o arquivo de novo.");
+      leitor.terminar();
+      return ats;
+    }
+  }
+
+  // Junta as ATs de todos os arquivos do SPX. Lê do mais recente para o mais
+  // antigo e fica com a primeira ocorrência, então vale o arquivo mais recente.
+  // progresso(fração, número do arquivo, total de arquivos)
+  async function lerSpx(arquivos, progresso, cancelado) {
+    const ordem = [...arquivos].sort((a, b) => b.lastModified - a.lastModified);
+    const total = ordem.reduce((soma, f) => soma + f.size, 0) || 1;
+    const ats = new Map();
+    let csvs = 0, repetidas = 0, anteriores = 0, maior = 0;
+    for (const [i, arquivo] of ordem.entries()) {
+      let feitos = 0;
+      const avancar = (lidos) => {
+        maior = Math.max(maior, (anteriores + Math.min(feitos + lidos, arquivo.size)) / total);
+        progresso(maior, i + 1, ordem.length);
+      };
+      avancar(0);
+      try {
+        const partes = ehZip(await lerBytes(arquivo.slice(0, 4)))
+          ? abrirZip(await lerBytes(arquivo))
+          : [{ nome: "", data: 0, tamanho: arquivo.size, compactado: false, blob: arquivo }];
         partes.sort((a, b) => b.data - a.data);
         for (const parte of partes) {
           let lidas;
           try {
-            lidas = lerAts(decodificar(parte.bytes));
+            lidas = await lerParte(parte, avancar, cancelado);
           } catch (e) {
             if (e instanceof Falha && parte.nome) e.message = `${parte.nome}: ${e.message}`;
             throw e;
           }
+          feitos += parte.blob.size;
           csvs++;
-          for (const at of lidas) {
-            if (ats.has(at.at)) repetidas++;
-            else ats.set(at.at, at);
+          for (const [codigo, at] of lidas) {
+            if (ats.has(codigo)) repetidas++;
+            else ats.set(codigo, at);
           }
         }
       } catch (e) {
         if (e instanceof Falha) e.message = `Arquivo do SPX (${arquivo.name}): ${e.message}`;
         throw e;
       }
+      anteriores += arquivo.size;
     }
     // O SPX pode mandar um CSV só com o cabeçalho junto com os outros
     if (!ats.size) throw new Falha("Arquivo do SPX: não há ATs nos arquivos escolhidos.");
     return { ats: [...ats.values()], csvs, repetidas, ordem };
   }
 
-  // Separa o CSV em linhas e colunas, respeitando textos entre aspas
-  function lerCsv(texto) {
-    const primeira = texto.split(/\r?\n/, 1)[0];
-    const separador = [",", ";", "\t"].sort(
-      (a, b) => primeira.split(b).length - primeira.split(a).length)[0];
-    const linhas = [];
-    let linha = [], campo = "", aspas = false;
-    for (let i = 0; i < texto.length; i++) {
-      const c = texto[i];
-      if (aspas) {
-        if (c !== '"') campo += c;
-        else if (texto[i + 1] === '"') { campo += '"'; i++; }
-        else aspas = false;
-      } else if (c === '"' && campo === "") {
-        aspas = true;
-      } else if (c === separador) {
-        linha.push(campo); campo = "";
-      } else if (c === "\n") {
-        linha.push(campo); linhas.push(linha); linha = []; campo = "";
-      } else if (c !== "\r") {
-        campo += c;
-      }
-    }
-    if (aspas) throw new Falha("o CSV está incompleto (aspas sem fechamento).");
-    if (campo || linha.length) { linha.push(campo); linhas.push(linha); }
-    return linhas;
-  }
+  // Lê um CSV em pedaços de qualquer tamanho, respeitando textos entre aspas.
+  // "campos" liga um apelido ao título da coluna; as outras colunas são ignoradas.
+  // Chama aoLer(item) a cada linha. A falta de uma coluna em "opcionais" não é erro
+  function leitorCsv(campos, aoLer, opcionais = []) {
+    let separador = 0, comeco = "";      // até achar o separador na primeira linha
+    let apelidos = null, maior = 0;      // apelido de cada coluna, depois do cabeçalho
+    let titulos = [], item = {}, coluna = 0, numero = 1;
+    let campo = "", novo = true, temTexto = false;
+    let aspas = false, aspaPendente = false;
 
-  // Devolve só as colunas pedidas. "campos" liga um apelido ao título da coluna
-  function lerColunas(texto, campos) {
-    const linhas = lerCsv(texto);
-    const titulos = (linhas.shift() || []).map(
-      (t) => t.trim().replace(/\s+/g, " ").replace(/:$/, "").toLowerCase());
-    const indices = {};
-    for (const [apelido, nomes] of Object.entries(campos)) {
-      const achados = titulos.flatMap((t, i) => (nomes.includes(t) ? [i] : []));
-      if (achados.length !== 1) {
-        throw new Falha(`a coluna "${nomes[0]}" está ausente ou repetida. Confira se escolheu o arquivo certo.`);
-      }
-      indices[apelido] = achados[0];
+    function juntar(trecho) {
+      if (!trecho) return;
+      novo = false;
+      if (!temTexto) temTexto = trecho.trim() !== "";
+      if (!apelidos || apelidos[coluna]) campo += trecho;
     }
-    const maior = Math.max(...Object.values(indices));
-    const dados = [];
-    linhas.forEach((linha, n) => {
-      if (!linha.some((v) => v.trim())) return;
-      if (linha.length <= maior) throw new Falha(`a linha ${n + 2} está incompleta.`);
-      const item = {};
-      for (const [apelido, i] of Object.entries(indices)) item[apelido] = linha[i].trim();
-      dados.push(item);
-    });
-    return dados;
+    function fecharCampo() {
+      if (!apelidos) titulos.push(campo);
+      else if (apelidos[coluna]) item[apelidos[coluna]] = campo.trim();
+      campo = ""; novo = true; coluna++;
+    }
+    function lerCabecalho() {
+      const nomes = titulos.map((t) => t.trim().replace(/\s+/g, " ").replace(/:$/, "").toLowerCase());
+      apelidos = [];
+      for (const [apelido, aceitos] of Object.entries(campos)) {
+        const achados = nomes.flatMap((t, i) => (aceitos.includes(t) ? [i] : []));
+        if (!achados.length && opcionais.includes(apelido)) continue;
+        if (achados.length !== 1) {
+          throw new Falha(`a coluna "${aceitos[0]}" está ausente ou repetida. Confira se escolheu o arquivo certo.`);
+        }
+        apelidos[achados[0]] = apelido;
+        maior = Math.max(maior, achados[0]);
+      }
+    }
+    function fecharLinha() {
+      fecharCampo();
+      if (!apelidos) lerCabecalho();
+      else if (temTexto) {
+        if (coluna <= maior) throw new Falha(`a linha ${numero} está incompleta.`);
+        aoLer(item);
+      }
+      item = {}; coluna = 0; temTexto = false; numero++;
+    }
+    function ler(t) {
+      let i = 0, de = 0; // de: onde começa o trecho ainda não guardado
+      while (i < t.length) {
+        if (aspaPendente) { // aspas dentro de aspas: duas seguidas valem uma, uma só fecha
+          aspaPendente = false;
+          if (t[i] === '"') { juntar('"'); i++; } else aspas = false;
+          de = i;
+        } else if (aspas) {
+          const fim = t.indexOf('"', i);
+          juntar(t.slice(i, fim < 0 ? t.length : fim));
+          i = de = fim < 0 ? t.length : fim + 1;
+          aspaPendente = fim >= 0;
+        } else {
+          const c = t.charCodeAt(i);
+          if (c === separador) { juntar(t.slice(de, i)); fecharCampo(); de = ++i; }
+          else if (c === 10) { juntar(t.slice(de, i)); fecharLinha(); de = ++i; }
+          else if (c === 13) { juntar(t.slice(de, i)); de = ++i; }
+          else if (c === 34 && novo && de === i) { aspas = true; de = ++i; }
+          else i++;
+        }
+      }
+      juntar(t.slice(de));
+    }
+    function acharSeparador() {
+      const primeira = comeco.split("\n", 1)[0];
+      separador = [",", ";", "\t"].sort(
+        (a, b) => primeira.split(b).length - primeira.split(a).length)[0].charCodeAt(0);
+      ler(comeco);
+      comeco = "";
+    }
+    return {
+      receber(trecho) {
+        if (separador) return ler(trecho);
+        comeco += trecho;
+        if (trecho.includes("\n")) acharSeparador();
+      },
+      terminar() {
+        if (!separador) acharSeparador();
+        if (aspas && !aspaPendente) throw new Falha("o CSV está incompleto (aspas sem fechamento).");
+        if (!apelidos || coluna || temTexto || !novo) fecharLinha();
+      },
+    };
   }
 
   // ---------------------------------------------------------------- regras
@@ -209,12 +310,15 @@
   }
 
   function lerTop(texto) {
-    const linhas = lerColunas(texto, {
+    const linhas = [];
+    const leitor = leitorCsv({
       driver: ["driver id"],
       dias: ["dias trabalhados"],
       total: ["total ats"],
       abaixo: ["ats < 95% no d0", "ats ruins"],
-    });
+    }, (linha) => linhas.push(linha));
+    leitor.receber(texto);
+    leitor.terminar();
     const top = new Map();
     for (const linha of linhas) {
       const { id } = lerDriver(linha.driver);
@@ -234,8 +338,9 @@
     return top;
   }
 
-  function lerAts(texto) {
-    const linhas = lerColunas(texto, {
+  // O arquivo do SPX repete a AT em várias linhas; vale a primeira
+  function leitorDeAts(ats) {
+    return leitorCsv({
       at: ["task id"],
       hub: ["station name"],
       driver: ["driver id"],
@@ -245,37 +350,54 @@
       pedidos: ["number of order/to"],
       veiculo: ["planned vehicle type"],
       paradas: ["number of stops"],
-    });
-    const ats = new Map();
-    for (const linha of linhas) {
+      regiao: ["cluster"],
+      tipo: ["vehicle type"],
+    }, (linha) => {
+      if (ats.has(linha.at)) return;
       if (!/^AT\d{8}[A-Za-z0-9]*$/.test(linha.at)) {
         throw new Falha("há um Task ID fora do formato esperado.");
       }
-      if (!ats.has(linha.at)) ats.set(linha.at, linha); // vale a primeira ocorrência
-    }
-    return [...ats.values()];
+      // A cópia solta os textos do pedaço do arquivo, que assim sai da memória
+      const at = structuredClone(linha);
+      ats.set(at.at, at);
+    }, ["regiao", "tipo"]);
   }
 
   const informado = (valor) => (valor && valor !== "-" ? valor : "Não informado");
   const diaDaAt = (at) => at.at.slice(2, 10); // ATAAAAMMDD...
   const dataBr = (dia) => `${dia.slice(6)}/${dia.slice(4, 6)}/${dia.slice(0, 4)}`;
 
+  // Soma os números das ATs por Agency, região etc. Usa as marcas postas por analisar()
   function contar(lista, campo) {
     const grupos = new Map();
-    for (const item of lista) {
-      const nome = informado(item[campo]);
-      const grupo = grupos.get(nome) || { nome, ats: 0, pedidos: 0 };
-      grupo.ats++;
-      grupo.pedidos += item.quantidade || 0;
-      grupos.set(nome, grupo);
+    for (const at of lista) {
+      const nome = informado(at[campo]);
+      if (!grupos.has(nome)) {
+        grupos.set(nome, { nome, ats: 0, pedidos: 0, comPedidos: 0, comparadas: 0, comOfensor: 0, abertas: 0, semMotorista: 0, reutilizacoes: 0, socorros: 0 });
+      }
+      const g = grupos.get(nome);
+      g.ats++;
+      g.pedidos += at.quantidade || 0;
+      if (at.quantidade) g.comPedidos++;
+      if (at.comparada) g.comparadas++;
+      if (at.comOfensor) g.comOfensor++;
+      if (at.aberta) g.abertas++;
+      if (at.semMotorista) g.semMotorista++;
+      if (at.reutilizacao) g.reutilizacoes++;
+      if (at.socorro) g.socorros++;
     }
     return [...grupos.values()].sort((a, b) => b.ats - a.ats || a.nome.localeCompare(b.nome));
   }
 
+  // Média sem as ATs vazias, que ainda não têm pedidos ou paradas
+  function media(valores) {
+    const cheios = valores.filter((v) => v > 0);
+    return cheios.length ? cheios.reduce((a, b) => a + b, 0) / cheios.length : null;
+  }
+
   // hub e agency vazios significam "todos"
-  function filtrar(ats, { dia, hub, agency }) {
-    return ats.filter((a) => diaDaAt(a) === dia &&
-      (!hub || informado(a.hub) === hub) && (!agency || informado(a.agency) === agency));
+  function filtrar(ats, { hub, agency }) {
+    return ats.filter((a) => (!hub || informado(a.hub) === hub) && (!agency || informado(a.agency) === agency));
   }
 
   function analisar(ats, top) {
@@ -285,17 +407,31 @@
     for (const at of ats) {
       at.quantidade = lerQuantidade(at.pedidos);
       at.socorro = ["", "-"].includes(at.veiculo) && ["", "-"].includes(at.paradas);
+      const status = at.status.toLowerCase();
       const driver = lerDriver(at.driver);
+      at.comparada = ["assigned", "complete"].includes(status);
+      at.aberta = ["created", "assigned"].includes(status);
+      at.semMotorista = at.aberta && driver.motivo === "Sem Driver ID";
+      at.reutilizacao = false;
+      at.comOfensor = at.comparada && !!driver.id && top.has(driver.id);
       if (driver.id) {
-        const m = motoristas.get(driver.id) || { id: driver.id, nome: at.nome, agencies: new Set(), ats: 0 };
+        const m = motoristas.get(driver.id) || { id: driver.id, nome: at.nome, agencies: new Set(), ats: 0, principal: at };
         m.ats++;
         m.agencies.add(at.agency || "-");
+        // Reutilização: toda AT do motorista no dia além da principal, que é a
+        // primeira que não for socorro
+        if (m.ats > 1) {
+          if (m.principal.socorro && !at.socorro) {
+            m.principal.reutilizacao = true;
+            m.principal = at;
+          } else at.reutilizacao = true;
+        }
         motoristas.set(driver.id, m);
       }
-      if (!["assigned", "complete"].includes(at.status.toLowerCase())) continue;
+      if (!at.comparada) continue;
       comparadas++;
       if (driver.id) {
-        if (top.has(driver.id)) ofensores.push({ ...at, id: driver.id, historico: top.get(driver.id) });
+        if (at.comOfensor) ofensores.push({ ...at, id: driver.id, historico: top.get(driver.id) });
       } else if (driver.aproximado === undefined) {
         naoConfirmadas.push({ ...at, motivo: driver.motivo });
       } else {
@@ -310,14 +446,76 @@
     return {
       ats, comparadas, ofensores, naoConfirmadas,
       motoristas: motoristas.size,
+      idsMotoristas: [...motoristas.keys()],
+      abertas: ats.filter((a) => a.aberta).length,
+      semMotorista: ats.filter((a) => a.semMotorista).length,
+      mediaPedidos: media(ats.map((a) => a.quantidade)),
+      mediaParadas: media(ats.map((a) => lerQuantidade(a.paradas))),
       semIdExato: ats.filter((a) => !lerDriver(a.driver).id).length,
       pedidos: ats.reduce((soma, a) => soma + (a.quantidade || 0), 0),
       semPedidos: ats.filter((a) => a.quantidade === null).length,
       socorros: ats.filter((a) => a.socorro).length,
+      reutilizacoes: ats.filter((a) => a.reutilizacao).length,
       status: contar(ats, "status"),
       agencies: contar(ats, "agency"),
+      regioes: contar(ats, "regiao"),
+      veiculos: contar(ats, "tipo"),
       repetidos: [...motoristas.values()].filter((m) => m.ats > 1).sort((a, b) => b.ats - a.ats),
     };
+  }
+
+  // Junta as análises de vários dias em um só resultado
+  function somarDias(analises) {
+    const soma = { dias: analises.length, ats: [], comparadas: 0, comOfensor: 0, pedidos: 0, socorros: 0, reutilizacoes: 0, abertas: 0, semMotorista: 0, duvidas: 0 };
+    const motoristas = new Set(), ofensores = new Map();
+    for (const { dia, r } of analises) {
+      for (const at of r.ats) soma.ats.push(at);
+      soma.comparadas += r.comparadas;
+      soma.comOfensor += r.ofensores.length;
+      soma.duvidas += r.naoConfirmadas.length;
+      for (const campo of ["pedidos", "socorros", "reutilizacoes", "abertas", "semMotorista"]) soma[campo] += r[campo];
+      r.idsMotoristas.forEach((id) => motoristas.add(id));
+      for (const o of r.ofensores) {
+        const p = ofensores.get(o.id) || { id: o.id, nome: o.nome, agencies: new Set(), dias: new Set(), ats: 0, historico: o.historico };
+        p.ats++;
+        p.dias.add(dia);
+        p.agencies.add(informado(o.agency));
+        ofensores.set(o.id, p);
+      }
+    }
+    soma.quantasAts = soma.ats.length;
+    soma.motoristas = motoristas.size;
+    soma.ofensores = [...ofensores.values()].sort((a, b) => b.ats - a.ats || b.dias.size - a.dias.size);
+    return soma;
+  }
+
+  // Datas como texto AAAAMMDD
+  const paraData = (dia) => new Date(Date.UTC(+dia.slice(0, 4), +dia.slice(4, 6) - 1, +dia.slice(6)));
+  const paraDia = (data) => data.toISOString().slice(0, 10).replace(/-/g, "");
+  function somarAoDia(dia, quantos) {
+    const data = paraData(dia);
+    data.setUTCDate(data.getUTCDate() + quantos);
+    return paraDia(data);
+  }
+  const diaDaSemana = (dia) => (paraData(dia).getUTCDay() + 6) % 7; // segunda = 0
+
+  const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  const SEMANA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+
+  // Primeiro e último dia do grupo (dia, semana de segunda a domingo ou mês) e o nome dele
+  function grupoDoDia(dia, tipo) {
+    const curto = (d) => `${d.slice(6)}/${d.slice(4, 6)}`;
+    if (tipo === "semana") {
+      const inicio = somarAoDia(dia, -diaDaSemana(dia)), fim = somarAoDia(inicio, 6);
+      return { inicio, fim, rotulo: curto(inicio), nome: `Semana de ${curto(inicio)} a ${dataBr(fim)}` };
+    }
+    if (tipo === "mes") {
+      const inicio = dia.slice(0, 6) + "01";
+      const fim = paraDia(new Date(Date.UTC(+dia.slice(0, 4), +dia.slice(4, 6), 0)));
+      const rotulo = `${MESES[+dia.slice(4, 6) - 1]}/${dia.slice(2, 4)}`;
+      return { inicio, fim, rotulo, nome: rotulo };
+    }
+    return { inicio: dia, fim: dia, rotulo: curto(dia), nome: `${SEMANA[diaDaSemana(dia)]}, ${dataBr(dia)}` };
   }
 
   // ---------------------------------------------------------------- tela
@@ -330,17 +528,138 @@
     return el;
   }
 
+  const semAcento = (v) => String(v).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+  // Tabelas com mais de 10 linhas ganham um campo de busca
   function tabela(titulos, linhas) {
     const caixa = criar("div", "fs-tabela");
     const t = criar("table");
     const topo = t.createTHead().insertRow();
-    titulos.forEach((x) => topo.appendChild(criar("th", "", x)));
     const corpo = t.createTBody();
-    for (const linha of linhas) {
+    const numerica = titulos.map((_, i) => linhas.length > 0 && linhas.every((l) => /^[\d.,%–-]+$/.test(l[i])));
+    titulos.forEach((x, i) => topo.appendChild(criar("th", numerica[i] ? "fs-num" : "", x)));
+    const prontas = linhas.map((linha) => {
       const tr = corpo.insertRow();
-      linha.forEach((v) => { tr.insertCell().textContent = v; });
-    }
+      linha.forEach((v, i) => {
+        const td = tr.insertCell();
+        td.textContent = v;
+        if (numerica[i]) td.className = "fs-num";
+      });
+      return { tr, texto: semAcento(linha.join(" ")) };
+    });
     caixa.appendChild(t);
+    if (linhas.length <= 10) return caixa;
+
+    const barra = criar("div", "fs-busca");
+    const campo = criar("input");
+    campo.type = "search";
+    campo.placeholder = "Buscar";
+    campo.setAttribute("aria-label", "Buscar na tabela");
+    const conta = criar("span", "fs-discreto");
+    conta.setAttribute("role", "status");
+    campo.addEventListener("input", () => {
+      const palavras = semAcento(campo.value).split(/\s+/).filter(Boolean);
+      let achadas = 0;
+      for (const { tr, texto } of prontas) {
+        tr.hidden = !palavras.every((p) => texto.includes(p));
+        if (!tr.hidden) achadas++;
+      }
+      conta.textContent = palavras.length ? `${achadas} de ${linhas.length}` : "";
+    });
+    barra.append(campo, conta);
+    const tudo = criar("div");
+    tudo.append(barra, caixa);
+    return tudo;
+  }
+
+  // ---------------------------------------------------------------- gráficos
+
+  // Uma dica só para todos os gráficos, presa dentro da janela
+  function mostrarDica(alvo, linhas) {
+    const janela = document.getElementById("fs-overlay-modal");
+    let dica = document.getElementById("fs-dica-grafico");
+    if (!dica) {
+      dica = criar("div");
+      dica.id = "fs-dica-grafico";
+      janela.appendChild(dica);
+    }
+    dica.replaceChildren(...linhas.map((x, i) => criar(i ? "span" : "strong", "", x)));
+    dica.hidden = false;
+    const a = alvo.getBoundingClientRect(), j = janela.getBoundingClientRect(), d = dica.getBoundingClientRect();
+    dica.style.left = Math.max(8, Math.min(a.left + a.width / 2 - d.width / 2, j.right - d.width - 8) - j.left) + "px";
+    dica.style.top = Math.max(8, a.top - d.height - 6 - j.top) + "px";
+  }
+  function esconderDica() {
+    const dica = document.getElementById("fs-dica-grafico");
+    if (dica) dica.hidden = true;
+  }
+
+  // Fim do eixo em número redondo
+  function fimDoEixo(maior) {
+    if (!(maior > 0)) return 1;
+    const base = 10 ** Math.floor(Math.log10(maior));
+    return [1, 2, 4, 5, 10].map((x) => x * base).find((x) => x >= maior * 0.999999);
+  }
+
+  // dados: [{ rotulo, valor (ou null), dica: [linhas], parcial }]
+  function graficoColunas(titulo, dados, { formato, classe, explicacao }) {
+    const caixa = criar("figure", "fs-grafico" + (classe ? " " + classe : ""));
+    const cabeca = criar("figcaption", "", titulo + " ");
+    if (explicacao) cabeca.appendChild(info(explicacao));
+    const maior = Math.max(...dados.map((d) => d.valor || 0));
+    const fim = fimDoEixo(maior);
+    const plano = criar("div", "fs-plano");
+    for (const parte of [1, 0.5, 0]) {
+      const linha = criar("div", "fs-grade-linha");
+      linha.style.bottom = parte * 100 + "%";
+      linha.appendChild(criar("span", "", formato(fim * parte)));
+      plano.appendChild(linha);
+    }
+    const colunas = criar("div", "fs-colunas" + (dados.length > 45 ? " fs-juntas" : ""));
+    const eixo = criar("div", "fs-eixo");
+    const passo = Math.ceil(dados.length / 8);
+    const indiceMaior = maior > 0 ? dados.findIndex((d) => d.valor === maior) : -1;
+    const ultimo = dados.length - 1;
+    dados.forEach((d, i) => {
+      const faixa = criar("div", "fs-coluna" + (d.parcial ? " fs-parcial" : ""));
+      const barra = criar("div");
+      barra.style.height = ((d.valor || 0) / fim) * 100 + "%";
+      // Número só no maior e no último, se não for encostar em outra coluna
+      const cabe = i === ultimo && ultimo - indiceMaior > passo && (dados.length <= 8 || d.valor >= dados[i - 1].valor);
+      if (d.valor && (i === indiceMaior || cabe)) {
+        barra.appendChild(criar("span", "", formato(d.valor)));
+      }
+      faixa.appendChild(barra);
+      faixa.addEventListener("mouseenter", () => mostrarDica(faixa, d.dica));
+      faixa.addEventListener("mouseleave", esconderDica);
+      colunas.appendChild(faixa);
+      const rotulo = criar("div");
+      if (i % passo === 0) rotulo.appendChild(criar("span", "", d.rotulo));
+      eixo.appendChild(rotulo);
+    });
+    plano.appendChild(colunas);
+    plano.setAttribute("role", "img");
+    plano.setAttribute("aria-label", `${titulo}. ` + (maior > 0 ? `Maior: ${formato(maior)}, em ${dados[indiceMaior].rotulo}.` : "Tudo zero."));
+    caixa.append(cabeca, plano, eixo);
+    return caixa;
+  }
+
+  // dados: [{ nome, valor, texto, dica }]
+  function graficoBarras(titulo, dados) {
+    const caixa = criar("figure", "fs-grafico");
+    caixa.appendChild(criar("figcaption", "", titulo));
+    const maior = Math.max(...dados.map((d) => d.valor), 1);
+    for (const d of dados) {
+      const linha = criar("div", "fs-barra-linha");
+      const trilho = criar("div", "fs-barra-trilho");
+      const barra = criar("div");
+      barra.style.width = (d.valor / maior) * 100 + "%";
+      trilho.appendChild(barra);
+      linha.append(criar("span", "", d.nome), trilho, criar("strong", "", d.texto));
+      linha.addEventListener("mouseenter", () => mostrarDica(trilho, d.dica));
+      linha.addEventListener("mouseleave", esconderDica);
+      caixa.appendChild(linha);
+    }
     return caixa;
   }
 
@@ -349,12 +668,24 @@
     const botao = criar("button", "fs-info", "i");
     botao.type = "button";
     botao.setAttribute("aria-label", texto);
-    botao.appendChild(criar("span", "fs-dica", texto));
+    const dica = criar("span", "fs-dica", texto);
+    botao.appendChild(dica);
+    // Abre logo abaixo do ícone, sem passar das bordas da janela
+    const posicionar = () => {
+      const icone = botao.getBoundingClientRect();
+      const janela = document.getElementById("fs-overlay-modal").getBoundingClientRect();
+      dica.style.top = icone.bottom + 6 + "px";
+      dica.style.left = Math.max(janela.left + 8, Math.min(icone.left - 20, janela.right - 238)) + "px";
+    };
+    botao.addEventListener("mouseenter", posicionar);
+    botao.addEventListener("focus", posicionar);
     return botao;
   }
 
   const n = (v) => v.toLocaleString("pt-BR");
   const pct = (a, b) => (a / b).toLocaleString("pt-BR", { style: "percent", maximumFractionDigits: 0 });
+  const pct1 = (a, b) => (b ? (a / b).toLocaleString("pt-BR", { style: "percent", maximumFractionDigits: 1 }) : "–");
+  const decimal = (v) => (v === null ? "–" : v.toLocaleString("pt-BR", { maximumFractionDigits: 1 }));
   const plural = (q, um, varios) => `${n(q)} ${q === 1 ? um : varios}`;
   const contarPessoas = (r) => new Set(r.ofensores.map((o) => o.id)).size;
 
@@ -381,9 +712,36 @@
     return cartao;
   }
 
-  // "abertas" guarda quais tabelas o usuário abriu, para a troca de filtro não fechá-las
-  function mostrar(area, r, { recorte, comHub, abertas }) {
+  function numero(nome, valor, dica, variacao) {
+    const item = criar("div", "fs-numero");
+    const rotulo = criar("span", "", nome + " ");
+    if (dica) rotulo.appendChild(info(dica));
+    item.append(criar("strong", "", valor), rotulo);
+    if (variacao) item.appendChild(variacao);
+    return item;
+  }
+
+  // Tabelas recolhidas. "abertas" lembra quais o usuário abriu ou fechou, para a
+  // troca de filtro não mexer nelas
+  function fazerSecoes(area, abertas) {
+    for (const caixa of area.querySelectorAll("details")) abertas.set(caixa.dataset.titulo, caixa.open);
     area.replaceChildren();
+    esconderDica();
+    return (titulo, quantidade, conteudo, comecaAberta = false) => {
+      const caixa = criar("details", "fs-secao");
+      const cabeca = criar("summary", "", titulo);
+      cabeca.appendChild(criar("span", "fs-contagem", n(quantidade)));
+      caixa.append(cabeca, conteudo);
+      caixa.dataset.titulo = titulo;
+      caixa.open = abertas.has(titulo) ? abertas.get(titulo) : comecaAberta;
+      area.appendChild(caixa);
+    };
+  }
+
+  const dicaReuso = "ATs além da primeira do mesmo motorista no dia. Inclui socorros.";
+
+  function mostrarOperacao(area, r, { recorte, comHub, abertas }) {
+    const secao = fazerSecoes(area, abertas);
 
     const pessoas = contarPessoas(r), duvidas = r.naoConfirmadas.length;
     let classe = "fs-ok", aviso = "Nenhum ofensor";
@@ -412,65 +770,168 @@
     }
 
     const resumo = criar("div", "fs-resumo");
-    for (const [nome, valor, dica] of [
-      ["ATs", r.ats.length, `${n(r.comparadas)} comparadas com a top_10 (Assigned e Complete).`],
-      ["Motoristas", r.motoristas, r.semIdExato && `${plural(r.semIdExato, "AT", "ATs")} sem Driver ID exato fora desta conta.`],
-      ["Pedidos/TOs", r.pedidos, r.semPedidos && `${plural(r.semPedidos, "AT", "ATs")} sem quantidade legível fora desta soma.`],
-      ["Socorros", r.socorros],
-    ]) {
-      const item = criar("div", "fs-numero");
-      const rotulo = criar("span", "", nome + " ");
-      if (dica) rotulo.appendChild(info(dica));
-      item.append(criar("strong", "", n(valor)), rotulo);
-      resumo.appendChild(item);
-    }
+    const fora = (q, porque) => (q ? `${plural(q, "AT", "ATs")} ${porque}` : "");
+    resumo.append(
+      numero("ATs", n(r.ats.length), `${n(r.comparadas)} verificadas (Assigned e Complete).`),
+      numero("Sem motorista", n(r.semMotorista)),
+      numero("Em aberto", n(r.abertas), "ATs em Created ou Assigned."),
+      numero("Socorros", n(r.socorros)),
+      numero("Reutilização", n(r.reutilizacoes), dicaReuso),
+      numero("Motoristas", n(r.motoristas), fora(r.semIdExato, "sem Driver ID exato fora desta conta.")),
+      numero("Pedidos/TOs", n(r.pedidos), fora(r.semPedidos, "sem quantidade legível fora desta soma.")),
+      numero("Pedidos por AT", decimal(r.mediaPedidos), "Média sem as ATs que ainda não têm pedidos."),
+      numero("Paradas por AT", decimal(r.mediaParadas), "Média sem as ATs que ainda não têm paradas."));
     area.appendChild(resumo);
 
-    function secao(titulo, quantidade, conteudo, sempreAberta) {
-      const caixa = criar("details", "fs-secao");
-      const cabeca = criar("summary", "", titulo);
-      cabeca.appendChild(criar("span", "fs-contagem", n(quantidade)));
-      caixa.append(cabeca, conteudo);
-      caixa.open = sempreAberta || abertas.has(titulo);
-      if (!sempreAberta) {
-        caixa.addEventListener("toggle", () => abertas[caixa.open ? "add" : "delete"](titulo));
-      }
-      area.appendChild(caixa);
-    }
     if (duvidas) {
       secao("Não confirmadas", duvidas, tabela(["AT", "Motorista", "Agency", "Status", "Motivo"],
         r.naoConfirmadas.map((a) => [a.at, a.nome || "-", a.agency || "-", a.status, a.motivo])), true);
     }
-    secao("Status", r.status.length, tabela(["Status", "ATs"], r.status.map((s) => [s.nome, n(s.ats)])));
-    secao("Agencies", r.agencies.length, tabela(["Agency", "ATs", "Pedidos/TOs"], r.agencies.map((a) => [a.nome, n(a.ats), n(a.pedidos)])));
+    secao("Agencies", r.agencies.length, tabela(["Agency", "ATs", "Ofensores", "Reutilização", "Socorros", "Sem motorista", "Em aberto", "Pedidos/TOs", "Pedidos por AT"],
+      r.agencies.map((a) => [a.nome, n(a.ats), n(a.comOfensor), n(a.reutilizacoes), n(a.socorros), n(a.semMotorista), n(a.abertas), n(a.pedidos),
+        decimal(a.comPedidos ? a.pedidos / a.comPedidos : null)])));
+    for (const [titulo, grupos] of [["Regiões", r.regioes], ["Veículos", r.veiculos], ["Status", r.status]]) {
+      if (grupos.length === 1 && grupos[0].nome === "Não informado") continue; // coluna ausente ou vazia
+      secao(titulo, grupos.length, tabela([titulo === "Status" ? "Status" : titulo === "Regiões" ? "Região" : "Veículo", "ATs", "% das ATs", "Ofensores", "Reutilização", "Socorros", "Pedidos/TOs"],
+        grupos.map((g) => [g.nome, n(g.ats), pct1(g.ats, r.ats.length), n(g.comOfensor), n(g.reutilizacoes), n(g.socorros), n(g.pedidos)])));
+    }
     if (r.repetidos.length) {
       secao("Motoristas com mais de uma AT", r.repetidos.length, tabela(["Driver ID", "Motorista", "Agency", "ATs"],
         r.repetidos.map((m) => [m.id, m.nome || "-", [...m.agencies].join(", "), n(m.ats)])));
     }
   }
 
-  // Monta os filtros com o que existe nos arquivos e refaz a análise a cada troca
-  function mostrarComFiltros(area, ats, top) {
-    const diasDoArquivo = [...new Set(ats.map(diaDaAt))].sort();
-    const variosAnos = new Set(diasDoArquivo.map((d) => d.slice(0, 4))).size > 1;
-    const abertas = new Set();
-    let dia = diasDoArquivo[diasDoArquivo.length - 1]; // começa no mais recente
+  // "atual" e "anterior" são períodos do mesmo tamanho; anterior é null quando
+  // os arquivos não cobrem o período de antes
+  function mostrarResultados(area, analises, anterior, { de, ate, tipo, abertas }) {
+    const secao = fazerSecoes(area, abertas);
+    const total = somarDias(analises);
+    if (!total.ats.length) {
+      const faixa = criar("div", "fs-faixa fs-atencao");
+      faixa.appendChild(criar("strong", "", "Nenhuma AT nesse período"));
+      area.appendChild(faixa);
+      return;
+    }
 
-    const dias = criar("div", "fs-dias");
-    dias.setAttribute("role", "group");
-    dias.setAttribute("aria-label", "Data");
-    const filtros = criar("div", "fs-filtros");
-    const painel = criar("div");
+    // Variação contra o período anterior. Só o ofensor tem lado bom e ruim
+    function variacao(campo) {
+      if (!anterior || !anterior[campo]) return null;
+      const v = total[campo] / anterior[campo] - 1;
+      return criar("em", "", `${v > 0 ? "▲" : v < 0 ? "▼" : "="} ${Math.abs(v).toLocaleString("pt-BR", { style: "percent", maximumFractionDigits: 1 })}`);
+    }
+    function variacaoOfensor() {
+      if (!anterior || !anterior.comparadas || !total.comparadas) return null;
+      const v = (total.comOfensor / total.comparadas - anterior.comOfensor / anterior.comparadas) * 100;
+      const texto = Math.abs(v).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+      const igual = texto === "0";
+      return criar("em", igual ? "" : v > 0 ? "fs-pior" : "fs-melhor", `${igual ? "=" : v > 0 ? "▲" : "▼"} ${texto} p.p.`);
+    }
+    const resumo = criar("div", "fs-resumo");
+    resumo.append(
+      numero("ATs com ofensor", pct1(total.comOfensor, total.comparadas),
+        `${n(total.comOfensor)} de ${n(total.comparadas)} ATs verificadas. Usa a lista atual de ofensores em todo o período.`, variacaoOfensor()),
+      numero("ATs", n(total.ats.length), "", variacao("quantasAts")),
+      numero("Pedidos/TOs", n(total.pedidos), "", variacao("pedidos")),
+      numero("Motoristas", n(total.motoristas), "Motoristas diferentes no período.", variacao("motoristas")),
+      numero("Reutilização", n(total.reutilizacoes), dicaReuso, variacao("reutilizacoes")),
+      numero("Socorros", n(total.socorros), "", variacao("socorros")));
+    area.appendChild(resumo);
+    const nota = [];
+    if (anterior) nota.push(`Comparado com ${dataBr(anterior.de)} a ${dataBr(anterior.ate)}`);
+    if (total.duvidas) nota.push(`${plural(total.duvidas, "AT não confirmada", "ATs não confirmadas")} fora dos ofensores`);
+    if (nota.length) area.appendChild(criar("p", "fs-discreto fs-nota", nota.join(" · ")));
 
-    const botoes = diasDoArquivo.map((d) => {
-      const botao = criar("button", "fs-dia");
+    // Agrupa os dias em dia, semana ou mês. Grupo cortado pela borda do período é parcial
+    const grupos = new Map();
+    for (const a of analises) {
+      const g = grupoDoDia(a.dia, tipo);
+      if (!grupos.has(g.inicio)) grupos.set(g.inicio, { ...g, analises: [], parcial: g.inicio < de || g.fim > ate });
+      grupos.get(g.inicio).analises.push(a);
+    }
+    const lista = [...grupos.values()].map((g) => ({ ...g, soma: somarDias(g.analises) }));
+    const inteiro = (v) => (Number.isInteger(v) ? n(v) : "");
+    const compacto = (v) => (v >= 10000 ? (v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mil" : inteiro(v));
+    const porcento = (v) => v.toLocaleString("pt-BR", { style: "percent", maximumFractionDigits: 1 });
+    const serie = (valor, texto) => lista.map((g) => ({
+      rotulo: g.rotulo, valor: valor(g.soma), parcial: g.parcial,
+      dica: [g.nome, texto(g.soma), ...(g.parcial ? ["Período incompleto"] : [])],
+    }));
+    const graficos = criar("div", "fs-graficos");
+    graficos.append(
+      graficoColunas("% de ATs com ofensor", serie((s) => (s.comparadas ? s.comOfensor / s.comparadas : null),
+        (s) => `${pct1(s.comOfensor, s.comparadas)} (${n(s.comOfensor)} de ${n(s.comparadas)})`), { formato: porcento, classe: "fs-vermelho" }),
+      graficoColunas("ATs", serie((s) => s.ats.length, (s) => plural(s.ats.length, "AT", "ATs")), { formato: compacto }),
+      graficoColunas("Pedidos/TOs", serie((s) => s.pedidos, (s) => plural(s.pedidos, "pedido", "pedidos")), { formato: compacto }),
+      graficoColunas("Motoristas ativos", serie((s) => s.motoristas, (s) => plural(s.motoristas, "motorista", "motoristas")), { formato: compacto }),
+      graficoColunas("Reutilização", serie((s) => s.reutilizacoes, (s) => plural(s.reutilizacoes, "reutilização", "reutilizações")), { formato: compacto, explicacao: dicaReuso }),
+      graficoColunas("Socorros", serie((s) => s.socorros, (s) => plural(s.socorros, "socorro", "socorros")), { formato: compacto }));
+
+    const porSemana = SEMANA.map((rotulo, i) => {
+      const dias = analises.filter((a) => diaDaSemana(a.dia) === i);
+      const soma = dias.reduce((s, a) => s + a.r.ats.length, 0);
+      return { rotulo, valor: dias.length ? soma / dias.length : null,
+        dica: [rotulo, dias.length ? `${decimal(soma / dias.length)} ATs por dia` : "Sem dados", `Média de ${plural(dias.length, "dia", "dias")}`] };
+    });
+    graficos.appendChild(graficoColunas("Média de ATs por dia da semana", porSemana, { formato: (v) => compacto(Math.round(v)) }));
+    const agencies = contar(total.ats, "agency");
+    graficos.appendChild(graficoBarras("Participação por Agency", agencies.map((a) => ({
+      nome: a.nome, valor: a.ats, texto: pct1(a.ats, total.ats.length),
+      dica: [a.nome, plural(a.ats, "AT", "ATs"), `${pct1(a.comOfensor, a.comparadas)} com ofensor`],
+    }))));
+    area.appendChild(graficos);
+
+    if (total.ofensores.length) {
+      secao("Ofensores no período", total.ofensores.length, tabela(["Motorista", "Driver ID", "Agency", "ATs", "Dias", "ATs ruins"],
+        total.ofensores.map((o) => [o.nome || "-", o.id, [...o.agencies].join(", "), n(o.ats), n(o.dias.size),
+          pct(o.historico.abaixo, o.historico.total)])), true);
+    }
+    secao("Agencies", agencies.length, tabela(["Agency", "ATs", "% das ATs", "Pedidos/TOs", "Com ofensor", "% com ofensor", "Reutilização", "Socorros", "Sem motorista", "Em aberto"],
+      agencies.map((a) => [a.nome, n(a.ats), pct1(a.ats, total.ats.length), n(a.pedidos), n(a.comOfensor), pct1(a.comOfensor, a.comparadas),
+        n(a.reutilizacoes), n(a.socorros), n(a.semMotorista), n(a.abertas)])));
+    secao({ dia: "Por dia", semana: "Por semana", mes: "Por mês" }[tipo], lista.length,
+      tabela(["Período", "ATs", "Pedidos/TOs", "Motoristas", "Reutilização", "Socorros", "Com ofensor", "% com ofensor"],
+        lista.map(({ nome, parcial, soma: s }) => [nome + (parcial ? " (incompleto)" : ""), n(s.ats.length), n(s.pedidos), n(s.motoristas),
+          n(s.reutilizacoes), n(s.socorros), n(s.comOfensor), pct1(s.comOfensor, s.comparadas)])));
+  }
+
+  // Grupo de botões em que só um fica marcado
+  function escolhaUnica(rotulo, opcoes, aoEscolher) {
+    const grupo = criar("div", "fs-escolha");
+    grupo.setAttribute("role", "group");
+    grupo.setAttribute("aria-label", rotulo);
+    const botoes = opcoes.map(([valor, texto]) => {
+      const botao = criar("button", "", texto);
       botao.type = "button";
-      botao.dataset.dia = d;
-      botao.addEventListener("click", () => { dia = d; atualizar(); });
-      dias.appendChild(botao);
+      botao.dataset.valor = valor;
+      botao.addEventListener("click", () => aoEscolher(valor));
+      grupo.appendChild(botao);
       return botao;
     });
+    return {
+      grupo,
+      marcar: (valor) => botoes.forEach((b) => {
+        b.classList.toggle("fs-ativo", b.dataset.valor === valor);
+        b.setAttribute("aria-pressed", b.dataset.valor === valor);
+      }),
+    };
+  }
 
+  // Monta abas e filtros com o que existe nos arquivos e refaz a análise a cada troca
+  function mostrarComFiltros(area, ats, top) {
+    const porDia = new Map();
+    for (const at of ats) {
+      const d = diaDaAt(at);
+      if (!porDia.has(d)) porDia.set(d, []);
+      porDia.get(d).push(at);
+    }
+    const diasDoArquivo = [...porDia.keys()].sort();
+    const primeiro = diasDoArquivo[0], ultimo = diasDoArquivo[diasDoArquivo.length - 1];
+    const variosAnos = primeiro.slice(0, 4) !== ultimo.slice(0, 4);
+    let analises = new Map(); // dia -> análise, com os filtros de Hub e Agency
+
+    // ---- filtros que valem para as duas abas
+    const barra = criar("div", "fs-barra-topo");
+    const filtros = criar("div", "fs-filtros");
     function filtro(nome, id, todos, campo) {
       const valores = [...new Set(ats.map((a) => informado(a[campo])))].sort((a, b) => a.localeCompare(b));
       const rotulo = criar("label", "", nome);
@@ -481,7 +942,7 @@
         opcao.value = valor;
         lista.appendChild(opcao);
       }
-      lista.addEventListener("change", atualizar);
+      lista.addEventListener("change", analisarTudo);
       rotulo.appendChild(lista);
       filtros.appendChild(rotulo);
       return lista;
@@ -489,31 +950,149 @@
     const hub = filtro("Hub", "fs-filtro-hub", "Todos", "hub");
     const agency = filtro("Agency", "fs-filtro-agency", "Todas", "agency");
 
-    function atualizar() {
-      const escolha = { hub: hub.value, agency: agency.value };
-      for (const botao of botoes) {
-        const d = botao.dataset.dia;
-        const r = analisar(filtrar(ats, { ...escolha, dia: d }), top);
+    // ---- aba Operação: um dia
+    const operacao = criar("div");
+    operacao.id = "fs-aba-operacao";
+    const dias = criar("div", "fs-dias");
+    dias.setAttribute("role", "group");
+    dias.setAttribute("aria-label", "Data");
+    const painelDia = criar("div");
+    const abertasDia = new Map();
+    let dia = ultimo; // começa no mais recente
+    // Com muitos dias, mostra um mês por vez
+    const meses = [...new Set(diasDoArquivo.map((d) => d.slice(0, 6)))];
+    let mes = null;
+    if (diasDoArquivo.length > 14 && meses.length > 1) {
+      mes = criar("select");
+      mes.id = "fs-mes";
+      mes.setAttribute("aria-label", "Mês");
+      for (const m of meses) {
+        const opcao = criar("option");
+        opcao.value = m;
+        mes.appendChild(opcao);
+      }
+      mes.value = ultimo.slice(0, 6);
+      mes.addEventListener("change", () => {
+        dia = diasDoArquivo.filter((d) => d.startsWith(mes.value)).pop();
+        desenharDia();
+      });
+    }
+    operacao.append(dias, painelDia);
+
+    function desenharDias() {
+      if (mes) {
+        for (const opcao of mes.options) {
+          const pessoas = new Set();
+          for (const [d, r] of analises) if (d.startsWith(opcao.value)) r.ofensores.forEach((o) => pessoas.add(o.id));
+          opcao.textContent = `${MESES[+opcao.value.slice(4) - 1]}/${opcao.value.slice(0, 4)}` +
+            (pessoas.size ? ` · ${plural(pessoas.size, "ofensor", "ofensores")}` : "");
+        }
+      }
+      const visiveis = mes ? diasDoArquivo.filter((d) => d.startsWith(mes.value)) : diasDoArquivo;
+      dias.replaceChildren(...(mes ? [mes] : []), ...visiveis.map((d) => {
+        const r = analises.get(d);
         const pessoas = contarPessoas(r), duvidas = r.naoConfirmadas.length;
-        botao.replaceChildren(variosAnos ? dataBr(d) : dataBr(d).slice(0, 5));
+        const botao = criar("button", "fs-dia" + (d === dia ? " fs-ativo" : ""),
+          mes ? d.slice(6) : variosAnos ? dataBr(d) : dataBr(d).slice(0, 5));
+        botao.type = "button";
+        botao.dataset.dia = d;
         if (pessoas) botao.appendChild(criar("span", "fs-marca", n(pessoas)));
         else if (duvidas) botao.appendChild(criar("span", "fs-marca fs-duvida", "?"));
-        botao.classList.toggle("fs-ativo", d === dia);
         botao.setAttribute("aria-pressed", d === dia);
         botao.title = `${plural(r.ats.length, "AT", "ATs")}, ${plural(pessoas, "ofensor", "ofensores")}` +
           (duvidas ? `, ${plural(duvidas, "não confirmada", "não confirmadas")}` : "");
         botao.setAttribute("aria-label", `${dataBr(d)}: ${botao.title}`);
-        if (d === dia) {
-          mostrar(painel, r, {
-            recorte: [dataBr(d), escolha.hub, escolha.agency].filter(Boolean),
-            comHub: !escolha.hub && hub.options.length > 2,
-            abertas,
-          });
-        }
-      }
+        botao.addEventListener("click", () => {
+          dia = d;
+          desenharDia();
+          dias.querySelector(".fs-ativo").focus();
+        });
+        return botao;
+      }));
     }
-    atualizar();
-    area.replaceChildren(dias, filtros, painel);
+    function desenharDia() {
+      desenharDias();
+      mostrarOperacao(painelDia, analises.get(dia), {
+        recorte: [dataBr(dia), hub.value, agency.value].filter(Boolean),
+        comHub: !hub.value && hub.options.length > 2,
+        abertas: abertasDia,
+      });
+    }
+
+    // ---- aba Resultados: um período
+    const resultados = criar("div");
+    resultados.id = "fs-aba-resultados";
+    const controles = criar("div", "fs-controles");
+    const painelPeriodo = criar("div");
+    const abertasPeriodo = new Map();
+    const duracao = (a, b) => Math.round((paraData(b) - paraData(a)) / 86400000) + 1;
+    const comTraco = (d) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+    let de = primeiro, ate = ultimo;
+    let tipo = duracao(de, ate) <= 31 ? "dia" : duracao(de, ate) <= 180 ? "semana" : "mes";
+    const inicioDoAtalho = { tudo: primeiro, 7: somarAoDia(ultimo, -6), 30: somarAoDia(ultimo, -29) };
+    const atalhos = escolhaUnica("Período", [["tudo", "Tudo"], ["7", "7 dias"], ["30", "30 dias"]].filter(
+      ([v]) => v === "tudo" || inicioDoAtalho[v] > primeiro), (v) => {
+      de = inicioDoAtalho[v]; ate = ultimo;
+      desenharPeriodo();
+    });
+    const tipos = escolhaUnica("Agrupar por", [["dia", "Dia"], ["semana", "Semana"], ["mes", "Mês"]], (v) => { tipo = v; desenharPeriodo(); });
+    const intervalo = criar("div", "fs-intervalo");
+    const [campoDe, campoAte] = ["De", "Até"].map((nome) => {
+      const rotulo = criar("label", "", nome);
+      const campo = criar("input");
+      campo.type = "date";
+      campo.min = comTraco(primeiro);
+      campo.max = comTraco(ultimo);
+      campo.addEventListener("change", () => {
+        const valor = campo.value.replace(/-/g, "");
+        if (valor && valor >= primeiro && valor <= ultimo) { // fora disso, volta ao que era
+          if (nome === "De") { de = valor; if (ate < de) ate = de; } else { ate = valor; if (de > ate) de = ate; }
+        }
+        desenharPeriodo();
+      });
+      rotulo.appendChild(campo);
+      intervalo.appendChild(rotulo);
+      return campo;
+    });
+    campoDe.id = "fs-de";
+    campoAte.id = "fs-ate";
+    controles.append(atalhos.grupo, intervalo, tipos.grupo);
+    resultados.append(controles, painelPeriodo);
+
+    function desenharPeriodo() {
+      campoDe.value = comTraco(de);
+      campoAte.value = comTraco(ate);
+      const atalho = ["tudo", "7", "30"].find((v) => inicioDoAtalho[v] === de && ate === ultimo);
+      atalhos.marcar(atalho);
+      tipos.marcar(tipo);
+      const recorte = (a, b) => diasDoArquivo.filter((d) => d >= a && d <= b).map((d) => ({ dia: d, r: analises.get(d) }));
+      const antesAte = somarAoDia(de, -1), antesDe = somarAoDia(de, -duracao(de, ate));
+      let anterior = null;
+      if (antesDe >= primeiro) anterior = { ...somarDias(recorte(antesDe, antesAte)), de: antesDe, ate: antesAte };
+      mostrarResultados(painelPeriodo, recorte(de, ate), anterior, { de, ate, tipo, abertas: abertasPeriodo });
+    }
+
+    // ---- troca de aba
+    const desenhar = { operacao: desenharDia, resultados: desenharPeriodo };
+    let aba = "operacao";
+    const abas = escolhaUnica("Visão", [["operacao", "Operação"], ["resultados", "Resultados"]], abrirAba);
+    abas.grupo.id = "fs-abas";
+    function abrirAba(nova) {
+      aba = nova;
+      abas.marcar(aba);
+      operacao.hidden = aba !== "operacao";
+      resultados.hidden = aba !== "resultados";
+      desenhar[aba]();
+    }
+    function analisarTudo() {
+      const escolha = { hub: hub.value, agency: agency.value };
+      analises = new Map(diasDoArquivo.map((d) => [d, analisar(filtrar(porDia.get(d), escolha), top)]));
+      desenhar[aba]();
+    }
+    barra.append(abas.grupo, filtros);
+    area.replaceChildren(barra, operacao, resultados);
+    analises = new Map(diasDoArquivo.map((d) => [d, analisar(porDia.get(d), top)]));
+    abrirAba("operacao");
   }
 
   // ---------------------------------------------------------------- Block Monitor
@@ -527,7 +1106,7 @@
       const titulos = decodificar(inicio).split(/\r?\n/, 1)[0].toLowerCase();
       if (titulos.includes("task id")) return { tipo: "spx" };
       if (titulos.includes("driver id") && titulos.includes("dias trabalhados")) return { tipo: "top" };
-      return { motivo: "não é a exportação do SPX nem a top_10." };
+      return { motivo: "não é a exportação do SPX nem a lista de ofensores." };
     } catch (erro) {
       return { motivo: "não foi possível ler." };
     }
@@ -543,8 +1122,22 @@
         </label>
         <div id="fs-escolhidos"></div>
       </div>
-      <div id="fs-resultado"></div>
+      <div id="fs-area">
+        <div id="fs-resultado"></div>
+        <div id="fs-carga" hidden>
+          <strong>Carregando dados, aguarde um pouco!</strong>
+          <div id="fs-progresso">
+            <div id="fs-trilho" role="progressbar" aria-label="Carregando dados" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+            <span id="fs-porcento"></span>
+          </div>
+          <span id="fs-qual"></span>
+          <button id="fs-cancelar" type="button">Cancelar</button>
+        </div>
+      </div>
     `;
+    const area = painel.querySelector("#fs-area");
+    const carga = painel.querySelector("#fs-carga");
+    const trilho = painel.querySelector("#fs-trilho");
     const entrada = painel.querySelector("#fs-entrada");
     const campo = painel.querySelector("#fs-arquivos");
     const chamada = painel.querySelector("#fs-chamada");
@@ -552,6 +1145,7 @@
     const resultado = painel.querySelector("#fs-resultado");
     let itens = []; // { arquivo, tipo } ou { arquivo, motivo }
     let vez = 0; // descarta uma análise que ficou velha
+    let naTela = null; // arquivos e dica do resultado que está na tela
     let fila = Promise.resolve();
 
     function avisar(texto) {
@@ -565,46 +1159,86 @@
       entrada.classList.toggle("fs-compacta", pronto);
       const temSpx = itens.some((i) => i.tipo === "spx"), temTop = itens.some((i) => i.tipo === "top");
       chamada.textContent = pronto ? "Adicionar"
-        : temSpx && !temTop ? "Agora, a top_10"
+        : temSpx && !temTop ? "Agora, os ofensores"
         : temTop && !temSpx ? "Agora, o arquivo do SPX"
-        : "Solte aqui o SPX e a top_10";
+        : "Solte aqui o SPX e os ofensores";
       escolhidos.replaceChildren(...itens.map((item) => {
         const ficha = criar("span", "fs-ficha" + (item.tipo ? "" : " fs-recusada"));
         const tirar = criar("button", "", "×");
         tirar.type = "button";
         tirar.setAttribute("aria-label", "Remover " + item.arquivo.name);
         tirar.addEventListener("click", () => { itens = itens.filter((i) => i !== item); atualizar(); });
-        ficha.append(criar("b", "", { spx: "SPX", top: "top_10" }[item.tipo] || "?"), criar("span", "", item.arquivo.name), tirar);
+        ficha.append(criar("b", "", { spx: "SPX", top: "Ofensores" }[item.tipo] || "?"), criar("span", "", item.arquivo.name), tirar);
         ficha.title = item.arquivo.name;
         return ficha;
       }));
       escolhidos.appendChild(info(dica || "Os arquivos são lidos só neste navegador. Nada é enviado nem guardado."));
     }
 
+    // Com um resultado na tela, ele fica ofuscado e sem clique durante a carga
+    function carregar(ligado) {
+      carga.hidden = !ligado;
+      area.setAttribute("aria-busy", ligado);
+      resultado.inert = ligado;
+      area.classList.toggle("fs-ofuscada", ligado && !!naTela);
+    }
+    function progresso(fracao, numero, total) {
+      const valor = Math.min(99, Math.floor(fracao * 100)); // 100% só quando o resultado aparece
+      trilho.firstElementChild.style.width = valor + "%";
+      trilho.setAttribute("aria-valuenow", valor);
+      painel.querySelector("#fs-porcento").textContent = valor + "%";
+      painel.querySelector("#fs-qual").textContent = total > 1 ? `Arquivo ${numero} de ${total}` : "";
+    }
+    // Volta ao que estava na tela antes desta carga
+    function cancelar() {
+      vez++;
+      itens = naTela ? naTela.itens : [];
+      carregar(false);
+      desenharEntrada(!!naTela, naTela && naTela.dica);
+      campo.focus();
+    }
+    painel.querySelector("#fs-cancelar").addEventListener("click", cancelar);
+
+    function limparTela() {
+      naTela = null;
+      resultado.replaceChildren(); // evita mostrar o resultado de outros arquivos
+      carregar(false);
+    }
+
     async function atualizar() {
       const minha = ++vez;
-      resultado.replaceChildren(); // evita mostrar o resultado de outros arquivos
-      desenharEntrada(false);
+      const velha = () => minha !== vez || !fundo.isConnected;
       const recusado = itens.find((i) => !i.tipo);
-      if (recusado) return avisar(`${recusado.arquivo.name}: ${recusado.motivo}`);
       const spx = itens.filter((i) => i.tipo === "spx").map((i) => i.arquivo);
       const top10 = itens.find((i) => i.tipo === "top");
-      if (!spx.length || !top10) return;
+      if (recusado || !spx.length || !top10) {
+        limparTela();
+        desenharEntrada(false);
+        if (recusado) avisar(`${recusado.arquivo.name}: ${recusado.motivo}`);
+        return;
+      }
 
-      resultado.replaceChildren(criar("p", "fs-analisando", "Analisando…"));
-      await new Promise((ok) => setTimeout(ok, 50)); // deixa a tela mostrar o aviso antes do trabalho pesado
-      if (minha !== vez) return;
+      desenharEntrada(true);
+      progresso(0, 1, spx.length);
+      carregar(true);
+      conteudo.scrollTop = 0;
       try {
-        const lido = await lerSpx(spx);
         const top = await lerTop10(top10.arquivo);
-        if (minha !== vez) return;
-        mostrarComFiltros(resultado, lido.ats, top);
+        const lido = await lerSpx(spx, (...p) => { if (!velha()) progresso(...p); }, velha);
+        if (velha()) return;
         const quando = (f) => new Date(f.lastModified).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
-        desenharEntrada(true, lido.csvs > 1
+        const dica = lido.csvs > 1
           ? `${lido.repetidas} AT(s) repetida(s) entre os arquivos: vale a do mais recente. Ordem: ${lido.ordem.map((f) => `${f.name} (${quando(f)})`).join(", ")}. Nada é enviado nem guardado.`
-          : "");
+          : "";
+        mostrarComFiltros(resultado, lido.ats, top);
+        naTela = { itens, dica };
+        carregar(false);
+        desenharEntrada(true, dica);
       } catch (erro) {
-        if (minha === vez) avisar(erro instanceof Falha ? erro.message : "Erro inesperado na análise.");
+        if (velha()) return;
+        limparTela();
+        desenharEntrada(false);
+        avisar(erro instanceof Falha ? erro.message : "Erro inesperado na análise.");
       }
     }
 
@@ -614,10 +1248,9 @@
         const item = { arquivo, ...(await reconhecer(arquivo)) };
         const igual = (i) => i.arquivo.name === arquivo.name && i.arquivo.size === arquivo.size &&
           i.arquivo.lastModified === arquivo.lastModified;
-        itens = itens.filter((i) => !igual(i) && !(item.tipo === "top" && i.tipo === "top"));
-        itens.push(item);
+        itens = [...itens.filter((i) => !igual(i) && !(item.tipo === "top" && i.tipo === "top")), item];
       }
-      await atualizar();
+      atualizar(); // sem esperar: soltar mais arquivos recomeça a carga
     }
     function adicionar(lista) {
       const arquivos = [...lista];
@@ -642,7 +1275,7 @@
   const MINI_APPS = [
     {
       nome: "Block Monitor",
-      descricao: "Ofensores escalados por dia",
+      descricao: "Ofensores e resultados da operação",
       icone: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z"/><path d="M12 7.5v5.5M12 16.4v.1"/></svg>`,
       abrir: abrirBlockMonitor,
     },
@@ -666,12 +1299,21 @@
     <div id="fs-overlay-modal" role="dialog" aria-label="FleetSystems">
       <div id="fs-header">
         <span id="fs-logo">Fleet<span>Systems</span></span>
-        <button id="fs-close-btn" type="button" title="Fechar" aria-label="Fechar">&times;</button>
+        <div id="fs-topo-direita">
+          <span id="fs-marca-topo">Shopee | Fleet
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4.5l3.5 3.8V17h-8z"/><circle cx="7" cy="17.5" r="2.2"/><circle cx="17.5" cy="17.5" r="2.2"/></svg>
+          </span>
+          <button id="fs-tema" type="button">
+            <svg class="fs-sol" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.3M12 19.2v2.3M2.5 12h2.3M19.2 12h2.3M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+            <svg class="fs-lua" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z"/></svg>
+          </button>
+          <button id="fs-close-btn" type="button" title="Fechar" aria-label="Fechar">&times;</button>
+        </div>
       </div>
       <div id="fs-corpo">
         <div id="fs-menu">
           <button id="fs-todas" type="button"><span>Todas</span><span>${MINI_APPS.length}</span></button>
-          <div id="fs-credito">Desenvolvido por Gilberto Oliveira · LNR-04<br>V0.2 candidata</div>
+          <div id="fs-credito"><strong>FleetSystems V0.2</strong><span>by Gilberto.Oliveira</span><span>LRN-04</span></div>
         </div>
         <div id="fs-content">
           <div id="fs-inicio">
@@ -724,6 +1366,51 @@
       tela.querySelector(".fs-voltar").focus();
     });
     pegar("fs-cartoes").appendChild(cartao);
+  }
+
+  // Tema: segue o do computador até o usuário escolher. O navegador guarda só essa escolha
+  const janela = pegar("fs-overlay-modal");
+  function aplicarTema(tema) {
+    janela.dataset.tema = tema;
+    const texto = tema === "claro" ? "Mudar para o modo escuro" : "Mudar para o modo claro";
+    pegar("fs-tema").title = texto;
+    pegar("fs-tema").setAttribute("aria-label", texto);
+  }
+  let temaGuardado = null;
+  try { temaGuardado = localStorage.getItem("fs-tema"); } catch (erro) { /* bloqueado: segue o computador */ }
+  aplicarTema(["claro", "escuro"].includes(temaGuardado) ? temaGuardado
+    : matchMedia("(prefers-color-scheme: light)").matches ? "claro" : "escuro");
+  pegar("fs-tema").addEventListener("click", () => {
+    const novo = janela.dataset.tema === "claro" ? "escuro" : "claro";
+    aplicarTema(novo);
+    try { localStorage.setItem("fs-tema", novo); } catch (erro) { /* vale só até fechar */ }
+  });
+
+  // Aviso do primeiro acesso. O navegador guarda só a marca de "já vi"
+  const MARCA_AVISO = "fs-aviso-visto";
+  let avisoVisto = false;
+  try { avisoVisto = localStorage.getItem(MARCA_AVISO) === "1"; } catch (erro) { /* bloqueado: mostra sempre */ }
+  if (!avisoVisto) {
+    const aviso = criar("div");
+    aviso.id = "fs-aviso";
+    aviso.innerHTML = `
+      <div role="dialog" aria-labelledby="fs-aviso-titulo">
+        <h2 id="fs-aviso-titulo">Seus dados ficam com você</h2>
+        <p>Os arquivos são lidos só neste navegador. Nada é enviado nem salvo. Ao fechar, tudo some.</p>
+        <button type="button">Entendi</button>
+      </div>
+    `;
+    const corpo = pegar("fs-corpo");
+    corpo.inert = true;
+    janela.appendChild(aviso);
+    const entendi = aviso.querySelector("button");
+    entendi.addEventListener("click", () => {
+      try { localStorage.setItem(MARCA_AVISO, "1"); } catch (erro) { /* sem a marca, o aviso volta na próxima vez */ }
+      aviso.remove();
+      corpo.inert = false;
+      conteudo.querySelector(".fs-app").focus();
+    });
+    entendi.focus();
   }
 
   pegar("fs-todas").addEventListener("click", () => mostrarTela(inicio));

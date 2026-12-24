@@ -7,7 +7,13 @@ Todas as alterações notáveis deste projeto são registradas neste arquivo.
 ## [Não lançado]
 
 ### Adicionado
-* **Mini app candidato (`V0.2/`):** importa a exportação de ATs do SPX (um ou mais arquivos, CSV ou ZIP) e a aba `top_10` (CSV). Se a mesma AT estiver em mais de um arquivo, vale a do mais recente. Mostra os ofensores escalados, as ATs não confirmadas e um resumo, com filtros de data (um dia por vez), Hub e Agency. Uma tela inicial lista os mini apps em cartões, e cada um abre com um botão Voltar. IDs de até 7 dígitos em notação científica são completados com zeros. Ainda não foi testado dentro do portal. A `V0.1/` não mudou.
+* **FleetSystems V0.2 (`V0.2/`), com o mini app Block Monitor:** importa a exportação de ATs do SPX (um ou mais arquivos, CSV ou ZIP) e a aba `top_10` (CSV). Se a mesma AT estiver em mais de um arquivo, vale a do mais recente. Ainda não foi testado dentro do portal. A `V0.1/` não mudou.
+  * Aba **Operação:** um dia por vez, com os ofensores escalados, as ATs não confirmadas, sem motorista e em aberto, a reutilização, os socorros e os números por Agency, região, veículo e status.
+  * Aba **Resultados:** evolução por dia, semana ou mês, com gráficos, participação das Agencies, ofensores do período e comparação com o período anterior.
+  * Filtros de Hub e Agency nas duas abas, e busca nas tabelas com mais de 10 linhas.
+  * Leitura aos poucos, com barra de carregamento e opção de cancelar. Aguenta cerca de 3 meses de uma vez.
+  * IDs de até 7 dígitos em notação científica são completados com zeros. Driver ID `0` significa AT sem motorista.
+  * Tela inicial com os mini apps em cartões, modo claro e escuro, e aviso de privacidade no primeiro acesso. O navegador guarda só o tema e a marca de aviso visto.
 * **Monitor em Python (v0.2):** cruza a aba `top_10` com as ATs de hoje no SPX, pelo Driver ID.
 * **Alertas por e-mail:** opção `--enviar`, com um e-mail por Agency e sem repetir o mesmo motorista na mesma AT no dia. O envio real ainda não tem teste registrado.
 * **Destinatários:** lidos da aba `Contatos`, por Hub e Agency.
