@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FleetSystems: primeiro uso</title>
+  <style>
+    :root { color-scheme: light dark; --fundo: #f4f6fa; --caixa: #ffffff; --linha: #dde3ec; --texto: #111827; --suave: #4b5563; --laranja: #c2410c; --leve: #ffede5; }
+    @media (prefers-color-scheme: dark) { :root { --fundo: #05070d; --caixa: #0b101b; --linha: #1c2230; --texto: #f3f4f6; --suave: #a3adbd; --laranja: #ff6b35; --leve: #2a130c; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 40px 20px 60px; background: var(--fundo); color: var(--texto); font: 16px/1.6 "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 28px; }
+    h1 span { color: var(--laranja); }
+    h2 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0 0 12px; color: var(--suave); }
+    section { margin-top: 16px; padding: 22px 24px; background: var(--caixa); border: 1px solid var(--linha); border-radius: 16px; }
+    section > :last-child { margin-bottom: 0; }
+    .numero { display: inline-block; width: 32px; height: 32px; margin-right: 10px; background: var(--leve); border-radius: 50%; color: var(--laranja); line-height: 32px; text-align: center; }
+    kbd { padding: 2px 8px; background: var(--fundo); border: 1px solid var(--linha); border-bottom-width: 3px; border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--texto); }
+    .navegador { margin: 16px 0; border: 1px solid var(--linha); border-radius: 10px; overflow: hidden; font-size: 13px; color: var(--suave); }
+    .navegador div { padding: 8px 14px; border-bottom: 1px solid var(--linha); }
+    .navegador .barra { display: flex; gap: 10px; align-items: center; background: var(--leve); border: 2px solid var(--laranja); color: var(--texto); }
+    .navegador .pagina { height: 40px; border: 0; }
+    .endereco { display: block; padding: 3px 12px; background: var(--fundo); border-radius: 999px; }
+    #favorito { display: inline-block; padding: 12px 26px; background: #ee4d2d; border-radius: 12px; color: #121417; font-weight: 700; text-decoration: none; cursor: grab; }
+    summary { cursor: pointer; font-weight: 600; }
+    details { margin-top: 14px; }
+    textarea { width: 100%; height: 96px; margin: 8px 0; padding: 10px; background: var(--fundo); border: 1px solid var(--linha); border-radius: 8px; color: var(--texto); font: 12px/1.5 Consolas, monospace; resize: vertical; }
+    button { padding: 8px 18px; background: var(--caixa); border: 1px solid var(--laranja); border-radius: 8px; color: var(--laranja); font: inherit; font-weight: 600; cursor: pointer; }
+    #aviso { min-height: 26px; margin: 10px 0 0; color: var(--laranja); font-weight: 600; }
+    li { margin-bottom: 6px; color: var(--suave); }
+    strong { color: var(--texto); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Fleet<span>Systems</span></h1>
+    <p>Primeiro uso, em 4 passos. Você só faz isso uma vez por computador, no Chrome ou no Edge.</p>
+
+    <section>
+      <h2><span class="numero">1</span>Mostre a barra de favoritos</h2>
+      <p>Aperte <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd>. A barra aparece logo abaixo do endereço do site. Se ela sumir, aperte de novo.</p>
+      <div class="navegador" aria-hidden="true">
+        <div><span class="endereco">endereço do site</span></div>
+        <div class="barra">★ FleetSystems <span>← a barra de favoritos fica aqui</span></div>
+        <div class="pagina"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="numero">2</span>Crie o favorito</h2>
+      <p>Segure este botão com o mouse e <strong>arraste até a barra de favoritos</strong>. Não clique nele aqui.</p>
+      <p><a id="favorito" href="#">FleetSystems</a></p>
+      <p id="aviso" role="status"></p>
+      <details>
+        <summary>Não consegui arrastar</summary>
+        <ol>
+          <li>Copie o código abaixo.</li>
+          <li>Aperte <kbd>Ctrl</kbd> + <kbd>D</kbd> nesta página, escreva <strong>FleetSystems</strong> no nome, escolha a pasta <strong>Barra de favoritos</strong> e conclua.</li>
+          <li>Na barra, clique com o botão direito no favorito novo e escolha <strong>Editar</strong>.</li>
+          <li>Em URL, apague o que estiver lá, cole o código e salve.</li>
+        </ol>
+        <textarea id="codigo" readonly aria-label="Código do favorito"></textarea>
+        <button id="copiar" type="button">Copiar código</button>
+      </details>
+    </section>
+
+    <section>
+      <h2><span class="numero">3</span>Abra no SPX</h2>
+      <p>Entre no portal SPX como sempre e, com ele aberto, <strong>clique no favorito FleetSystems</strong>. A janela abre por cima do portal.</p>
+    </section>
+
+    <section>
+      <h2><span class="numero">4</span>Comece a usar</h2>
+      <p>Na primeira vez, clique em <strong>Ver tutorial</strong>. Depois, o botão <strong>?</strong> no topo abre a ajuda quando quiser.</p>
+    </section>
+
+    <section>
+      <h2>Não abriu?</h2>
+      <ul>
+        <li>Confira se a aba do SPX está aberta e na frente quando você clica no favorito.</li>
+        <li>Clique com o botão direito no favorito, escolha <strong>Editar</strong> e veja se a URL começa com <strong>javascript:</strong>. Se não começar, crie o favorito de novo.</li>
+        <li>Recarregue o portal com <kbd>F5</kbd> e tente outra vez.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    const CODIGO = "javascript:(function(){var s=document.createElement('script');s.src='https://gilsilva20629.github.io/BLOCK_MONITOR/V0.2/script.js?v='+Date.now();document.body.appendChild(s);})();";
+    const favorito = document.getElementById("favorito");
+    const aviso = document.getElementById("aviso");
+    const codigo = document.getElementById("codigo");
+    favorito.href = CODIGO;
+    codigo.value = CODIGO;
+    favorito.addEventListener("click", (e) => {
+      e.preventDefault();
+      aviso.textContent = "Não clique: segure e arraste até a barra de favoritos.";
+    });
+    document.getElementById("copiar").addEventListener("click", async (e) => {
+      codigo.select();
+      try {
+        await navigator.clipboard.writeText(CODIGO);
+        e.target.textContent = "Copiado";
+      } catch (erro) {
+        e.target.textContent = "Aperte Ctrl+C";
+      }
+    });
+  </script>
+</body>
+</html>

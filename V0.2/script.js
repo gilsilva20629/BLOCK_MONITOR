@@ -7,7 +7,16 @@
 
   // ---------------------------------------------------------------- leitura
 
-  class Falha extends Error {}
+  const VERSAO = "V0.2";
+
+  // Erro previsto, com texto para o usuário. "tecnico" vai para o diagnóstico e
+  // nunca leva nome de arquivo nem dado do SPX
+  class Falha extends Error {
+    constructor(texto, tecnico = texto) {
+      super(texto);
+      this.tecnico = tecnico;
+    }
+  }
 
   const ehZip = (bytes) => bytes[0] === 0x50 && bytes[1] === 0x4b;
 
@@ -55,7 +64,7 @@
         pos += 46 + tamanhoNome + v.getUint16(pos + 30, true) + v.getUint16(pos + 32, true);
 
         if (nome.startsWith("__MACOSX/")) continue;
-        if (/\.(zip|rar|7z|xlsx?)$/i.test(nome)) throw new Falha(`dentro do ZIP há um arquivo que não é CSV (${nome}).`);
+        if (/\.(zip|rar|7z|xlsx?)$/i.test(nome)) throw new Falha(`dentro do ZIP há um arquivo que não é CSV (${nome}).`, "dentro do ZIP há um arquivo que não é CSV.");
         if (!/\.csv$/i.test(nome)) continue;
         if (senha) throw new Falha("o ZIP tem senha. Extraia e escolha os CSV.");
         if (metodo !== 0 && metodo !== 8) throw new Falha("o ZIP usa uma compactação não suportada. Extraia e escolha os CSV.");
@@ -537,7 +546,7 @@
     const topo = t.createTHead().insertRow();
     const corpo = t.createTBody();
     const numerica = titulos.map((_, i) => linhas.length > 0 && linhas.every((l) => /^[\d.,%–-]+$/.test(l[i])));
-    titulos.forEach((x, i) => topo.appendChild(criar("th", numerica[i] ? "fs-num" : "", x)));
+    titulos.forEach((x, i) => topo.appendChild(comDica(criar("th", numerica[i] ? "fs-num" : "", x), significado(x))));
     const prontas = linhas.map((linha) => {
       const tr = corpo.insertRow();
       linha.forEach((v, i) => {
@@ -555,6 +564,7 @@
     campo.type = "search";
     campo.placeholder = "Buscar";
     campo.setAttribute("aria-label", "Buscar na tabela");
+    comDica(campo, "Procura em todas as colunas. Pode digitar mais de uma palavra.");
     const conta = criar("span", "fs-discreto");
     conta.setAttribute("role", "status");
     campo.addEventListener("input", () => {
@@ -583,11 +593,14 @@
       dica.id = "fs-dica-grafico";
       janela.appendChild(dica);
     }
-    dica.replaceChildren(...linhas.map((x, i) => criar(i ? "span" : "strong", "", x)));
+    dica.classList.toggle("fs-frase", linhas.length === 1);
+    dica.replaceChildren(...linhas.map((x, i) => criar(i || linhas.length === 1 ? "span" : "strong", "", x)));
     dica.hidden = false;
     const a = alvo.getBoundingClientRect(), j = janela.getBoundingClientRect(), d = dica.getBoundingClientRect();
     dica.style.left = Math.max(8, Math.min(a.left + a.width / 2 - d.width / 2, j.right - d.width - 8) - j.left) + "px";
-    dica.style.top = Math.max(8, a.top - d.height - 6 - j.top) + "px";
+    // Acima do elemento ou, se não couber, abaixo
+    const acima = a.top - d.height - 6 - j.top;
+    dica.style.top = (acima >= 8 ? acima : Math.min(a.bottom + 6 - j.top, j.height - d.height - 8)) + "px";
   }
   function esconderDica() {
     const dica = document.getElementById("fs-dica-grafico");
@@ -602,10 +615,9 @@
   }
 
   // dados: [{ rotulo, valor (ou null), dica: [linhas], parcial }]
-  function graficoColunas(titulo, dados, { formato, classe, explicacao }) {
+  function graficoColunas(titulo, dados, { formato, classe }) {
     const caixa = criar("figure", "fs-grafico" + (classe ? " " + classe : ""));
-    const cabeca = criar("figcaption", "", titulo + " ");
-    if (explicacao) cabeca.appendChild(info(explicacao));
+    const cabeca = comDica(criar("figcaption", "", titulo), significado(titulo));
     const maior = Math.max(...dados.map((d) => d.valor || 0));
     const fim = fimDoEixo(maior);
     const plano = criar("div", "fs-plano");
@@ -663,23 +675,31 @@
     return caixa;
   }
 
-  // Ícone "i" com um texto que aparece ao passar o mouse ou ao focar
-  function info(texto) {
-    const botao = criar("button", "fs-info", "i");
-    botao.type = "button";
-    botao.setAttribute("aria-label", texto);
-    const dica = criar("span", "fs-dica", texto);
-    botao.appendChild(dica);
-    // Abre logo abaixo do ícone, sem passar das bordas da janela
-    const posicionar = () => {
-      const icone = botao.getBoundingClientRect();
-      const janela = document.getElementById("fs-overlay-modal").getBoundingClientRect();
-      dica.style.top = icone.bottom + 6 + "px";
-      dica.style.left = Math.max(janela.left + 8, Math.min(icone.left - 20, janela.right - 238)) + "px";
-    };
-    botao.addEventListener("mouseenter", posicionar);
-    botao.addEventListener("focus", posicionar);
-    return botao;
+  // O que cada número significa. Usado nas dicas e na ajuda
+  const SIGNIFICADOS = {
+    "ATs": "Atribuições do dia ou do período. A data é a do código da AT.",
+    "Ofensores": "Motoristas da lista de ofensores que estão escalados.",
+    "ATs com ofensor": "Parte das ATs verificadas que está com um ofensor. Usa a lista atual em todo o período.",
+    "ATs ruins": "ATs do histórico do ofensor com menos de 95% no D0.",
+    "Verificadas": "ATs em Assigned ou Complete, as únicas conferidas com a lista de ofensores.",
+    "Não confirmadas": "ATs sem Driver ID, ou com ID incompleto, que não dá para comparar com a lista.",
+    "Reutilização": "ATs além da primeira do mesmo motorista no dia. Inclui socorros.",
+    "Socorros": "ATs sem veículo planejado e sem número de paradas.",
+    "Sem motorista": "ATs em aberto que ainda não têm motorista.",
+    "Em aberto": "ATs em Created ou Assigned.",
+    "Motoristas": "Motoristas diferentes, cada um contado uma vez.",
+    "Pedidos por AT": "Média sem as ATs que ainda não têm pedidos.",
+    "Paradas por AT": "Média sem as ATs que ainda não têm paradas.",
+  };
+  const significado = (nome) => SIGNIFICADOS[{
+    "Com ofensor": "ATs com ofensor", "% com ofensor": "ATs com ofensor", "% de ATs com ofensor": "ATs com ofensor",
+    "Motoristas ativos": "Motoristas",
+  }[nome] || nome];
+
+  // Texto que aparece quando o mouse para 1 segundo sobre o elemento
+  function comDica(elemento, texto) {
+    if (texto) elemento.dataset.dica = texto;
+    return elemento;
   }
 
   const n = (v) => v.toLocaleString("pt-BR");
@@ -697,13 +717,14 @@
     if (o.socorro) topo.appendChild(criar("span", "fs-selo", "SOCORRO"));
     const taxa = criar("div", "fs-taxa");
     taxa.append(criar("strong", "", pct(h.abaixo, h.total)), criar("span", "", "ATs ruins"));
+    comDica(taxa, SIGNIFICADOS["ATs ruins"]);
     const barra = criar("div", "fs-barra");
     const cheia = criar("div");
     cheia.style.width = (h.abaixo / h.total) * 100 + "%";
     barra.appendChild(cheia);
     const historico = criar("div", "fs-discreto",
-      `${n(h.abaixo)} de ${plural(h.total, "AT", "ATs")} · ${plural(h.dias, "dia trabalhado", "dias trabalhados")} `);
-    historico.appendChild(info(`ATs ruins: abaixo de 95% no D0. Reutilizações: ${n(h.total - h.dias)} (${pct(h.total - h.dias, h.total)}).`));
+      `${n(h.abaixo)} de ${plural(h.total, "AT", "ATs")} · ${plural(h.dias, "dia trabalhado", "dias trabalhados")}`);
+    comDica(historico, `Reutilizações no histórico: ${n(h.total - h.dias)} (${pct(h.total - h.dias, h.total)}).`);
     const rodape = criar("div", "fs-cartao-rodape");
     rodape.append(criar("span", "", o.at), criar("span", "", "ID " + o.id));
     cartao.append(topo,
@@ -714,10 +735,9 @@
 
   function numero(nome, valor, dica, variacao) {
     const item = criar("div", "fs-numero");
-    const rotulo = criar("span", "", nome + " ");
-    if (dica) rotulo.appendChild(info(dica));
-    item.append(criar("strong", "", valor), rotulo);
+    item.append(criar("strong", "", valor), criar("span", "", nome));
     if (variacao) item.appendChild(variacao);
+    comDica(item, [significado(nome), dica].filter(Boolean).join(" "));
     return item;
   }
 
@@ -729,7 +749,7 @@
     esconderDica();
     return (titulo, quantidade, conteudo, comecaAberta = false) => {
       const caixa = criar("details", "fs-secao");
-      const cabeca = criar("summary", "", titulo);
+      const cabeca = comDica(criar("summary", "", titulo), significado(titulo) || "Clique para abrir ou fechar a tabela.");
       cabeca.appendChild(criar("span", "fs-contagem", n(quantidade)));
       caixa.append(cabeca, conteudo);
       caixa.dataset.titulo = titulo;
@@ -737,8 +757,6 @@
       area.appendChild(caixa);
     };
   }
-
-  const dicaReuso = "ATs além da primeira do mesmo motorista no dia. Inclui socorros.";
 
   function mostrarOperacao(area, r, { recorte, comHub, abertas }) {
     const secao = fazerSecoes(area, abertas);
@@ -774,13 +792,13 @@
     resumo.append(
       numero("ATs", n(r.ats.length), `${n(r.comparadas)} verificadas (Assigned e Complete).`),
       numero("Sem motorista", n(r.semMotorista)),
-      numero("Em aberto", n(r.abertas), "ATs em Created ou Assigned."),
+      numero("Em aberto", n(r.abertas)),
       numero("Socorros", n(r.socorros)),
-      numero("Reutilização", n(r.reutilizacoes), dicaReuso),
+      numero("Reutilização", n(r.reutilizacoes)),
       numero("Motoristas", n(r.motoristas), fora(r.semIdExato, "sem Driver ID exato fora desta conta.")),
       numero("Pedidos/TOs", n(r.pedidos), fora(r.semPedidos, "sem quantidade legível fora desta soma.")),
-      numero("Pedidos por AT", decimal(r.mediaPedidos), "Média sem as ATs que ainda não têm pedidos."),
-      numero("Paradas por AT", decimal(r.mediaParadas), "Média sem as ATs que ainda não têm paradas."));
+      numero("Pedidos por AT", decimal(r.mediaPedidos)),
+      numero("Paradas por AT", decimal(r.mediaParadas)));
     area.appendChild(resumo);
 
     if (duvidas) {
@@ -829,11 +847,11 @@
     const resumo = criar("div", "fs-resumo");
     resumo.append(
       numero("ATs com ofensor", pct1(total.comOfensor, total.comparadas),
-        `${n(total.comOfensor)} de ${n(total.comparadas)} ATs verificadas. Usa a lista atual de ofensores em todo o período.`, variacaoOfensor()),
+        `${n(total.comOfensor)} de ${n(total.comparadas)} ATs verificadas.`, variacaoOfensor()),
       numero("ATs", n(total.ats.length), "", variacao("quantasAts")),
       numero("Pedidos/TOs", n(total.pedidos), "", variacao("pedidos")),
-      numero("Motoristas", n(total.motoristas), "Motoristas diferentes no período.", variacao("motoristas")),
-      numero("Reutilização", n(total.reutilizacoes), dicaReuso, variacao("reutilizacoes")),
+      numero("Motoristas", n(total.motoristas), "", variacao("motoristas")),
+      numero("Reutilização", n(total.reutilizacoes), "", variacao("reutilizacoes")),
       numero("Socorros", n(total.socorros), "", variacao("socorros")));
     area.appendChild(resumo);
     const nota = [];
@@ -863,7 +881,7 @@
       graficoColunas("ATs", serie((s) => s.ats.length, (s) => plural(s.ats.length, "AT", "ATs")), { formato: compacto }),
       graficoColunas("Pedidos/TOs", serie((s) => s.pedidos, (s) => plural(s.pedidos, "pedido", "pedidos")), { formato: compacto }),
       graficoColunas("Motoristas ativos", serie((s) => s.motoristas, (s) => plural(s.motoristas, "motorista", "motoristas")), { formato: compacto }),
-      graficoColunas("Reutilização", serie((s) => s.reutilizacoes, (s) => plural(s.reutilizacoes, "reutilização", "reutilizações")), { formato: compacto, explicacao: dicaReuso }),
+      graficoColunas("Reutilização", serie((s) => s.reutilizacoes, (s) => plural(s.reutilizacoes, "reutilização", "reutilizações")), { formato: compacto }),
       graficoColunas("Socorros", serie((s) => s.socorros, (s) => plural(s.socorros, "socorro", "socorros")), { formato: compacto }));
 
     const porSemana = SEMANA.map((rotulo, i) => {
@@ -895,7 +913,7 @@
   }
 
   // Grupo de botões em que só um fica marcado
-  function escolhaUnica(rotulo, opcoes, aoEscolher) {
+  function escolhaUnica(rotulo, opcoes, aoEscolher, dicas = {}) {
     const grupo = criar("div", "fs-escolha");
     grupo.setAttribute("role", "group");
     grupo.setAttribute("aria-label", rotulo);
@@ -903,6 +921,7 @@
       const botao = criar("button", "", texto);
       botao.type = "button";
       botao.dataset.valor = valor;
+      comDica(botao, dicas[valor]);
       botao.addEventListener("click", () => aoEscolher(valor));
       grupo.appendChild(botao);
       return botao;
@@ -917,7 +936,7 @@
   }
 
   // Monta abas e filtros com o que existe nos arquivos e refaz a análise a cada troca
-  function mostrarComFiltros(area, ats, top) {
+  function mostrarComFiltros(area, ats, top, aoFalhar) {
     const porDia = new Map();
     for (const at of ats) {
       const d = diaDaAt(at);
@@ -934,7 +953,7 @@
     const filtros = criar("div", "fs-filtros");
     function filtro(nome, id, todos, campo) {
       const valores = [...new Set(ats.map((a) => informado(a[campo])))].sort((a, b) => a.localeCompare(b));
-      const rotulo = criar("label", "", nome);
+      const rotulo = comDica(criar("label", "", nome), `Mostra só os números de ${nome === "Hub" ? "um Hub" : "uma Agency"}, nas duas abas.`);
       const lista = criar("select");
       lista.id = id;
       for (const [valor, texto] of [["", todos], ...valores.map((v) => [v, v])]) {
@@ -966,6 +985,7 @@
       mes = criar("select");
       mes.id = "fs-mes";
       mes.setAttribute("aria-label", "Mês");
+      comDica(mes, "Escolha o mês para ver os dias dele.");
       for (const m of meses) {
         const opcao = criar("option");
         opcao.value = m;
@@ -974,7 +994,7 @@
       mes.value = ultimo.slice(0, 6);
       mes.addEventListener("change", () => {
         dia = diasDoArquivo.filter((d) => d.startsWith(mes.value)).pop();
-        desenharDia();
+        redesenhar();
       });
     }
     operacao.append(dias, painelDia);
@@ -999,12 +1019,12 @@
         if (pessoas) botao.appendChild(criar("span", "fs-marca", n(pessoas)));
         else if (duvidas) botao.appendChild(criar("span", "fs-marca fs-duvida", "?"));
         botao.setAttribute("aria-pressed", d === dia);
-        botao.title = `${plural(r.ats.length, "AT", "ATs")}, ${plural(pessoas, "ofensor", "ofensores")}` +
+        botao.dataset.dica = `${plural(r.ats.length, "AT", "ATs")}, ${plural(pessoas, "ofensor", "ofensores")}` +
           (duvidas ? `, ${plural(duvidas, "não confirmada", "não confirmadas")}` : "");
-        botao.setAttribute("aria-label", `${dataBr(d)}: ${botao.title}`);
+        botao.setAttribute("aria-label", `${dataBr(d)}: ${botao.dataset.dica}`);
         botao.addEventListener("click", () => {
           dia = d;
-          desenharDia();
+          redesenhar();
           dias.querySelector(".fs-ativo").focus();
         });
         return botao;
@@ -1033,12 +1053,13 @@
     const atalhos = escolhaUnica("Período", [["tudo", "Tudo"], ["7", "7 dias"], ["30", "30 dias"]].filter(
       ([v]) => v === "tudo" || inicioDoAtalho[v] > primeiro), (v) => {
       de = inicioDoAtalho[v]; ate = ultimo;
-      desenharPeriodo();
-    });
-    const tipos = escolhaUnica("Agrupar por", [["dia", "Dia"], ["semana", "Semana"], ["mes", "Mês"]], (v) => { tipo = v; desenharPeriodo(); });
+      redesenhar();
+    }, { tudo: "Todos os dias dos arquivos.", 7: "Os 7 últimos dias dos arquivos.", 30: "Os 30 últimos dias dos arquivos." });
+    const tipos = escolhaUnica("Agrupar por", [["dia", "Dia"], ["semana", "Semana"], ["mes", "Mês"]], (v) => { tipo = v; redesenhar(); },
+      { dia: "Uma coluna por dia nos gráficos.", semana: "Uma coluna por semana, de segunda a domingo.", mes: "Uma coluna por mês." });
     const intervalo = criar("div", "fs-intervalo");
     const [campoDe, campoAte] = ["De", "Até"].map((nome) => {
-      const rotulo = criar("label", "", nome);
+      const rotulo = comDica(criar("label", "", nome), "Compara com o período anterior de mesmo tamanho, se ele estiver nos arquivos.");
       const campo = criar("input");
       campo.type = "date";
       campo.min = comTraco(primeiro);
@@ -1048,7 +1069,7 @@
         if (valor && valor >= primeiro && valor <= ultimo) { // fora disso, volta ao que era
           if (nome === "De") { de = valor; if (ate < de) ate = de; } else { ate = valor; if (de > ate) de = ate; }
         }
-        desenharPeriodo();
+        redesenhar();
       });
       rotulo.appendChild(campo);
       intervalo.appendChild(rotulo);
@@ -1074,25 +1095,35 @@
 
     // ---- troca de aba
     const desenhar = { operacao: desenharDia, resultados: desenharPeriodo };
+    function redesenhar() {
+      try {
+        desenhar[aba]();
+      } catch (erro) {
+        aoFalhar(erro, "aba " + aba);
+      }
+    }
     let aba = "operacao";
-    const abas = escolhaUnica("Visão", [["operacao", "Operação"], ["resultados", "Resultados"]], abrirAba);
+    const abas = escolhaUnica("Visão", [["operacao", "Operação"], ["resultados", "Resultados"]], abrirAba,
+      { operacao: "Um dia por vez: quem está escalado e o que falta resolver.", resultados: "A evolução no período, para reuniões." });
     abas.grupo.id = "fs-abas";
     function abrirAba(nova) {
       aba = nova;
       abas.marcar(aba);
       operacao.hidden = aba !== "operacao";
       resultados.hidden = aba !== "resultados";
-      desenhar[aba]();
+      redesenhar();
     }
     function analisarTudo() {
       const escolha = { hub: hub.value, agency: agency.value };
       analises = new Map(diasDoArquivo.map((d) => [d, analisar(filtrar(porDia.get(d), escolha), top)]));
-      desenhar[aba]();
+      redesenhar();
     }
     barra.append(abas.grupo, filtros);
     area.replaceChildren(barra, operacao, resultados);
     analises = new Map(diasDoArquivo.map((d) => [d, analisar(porDia.get(d), top)]));
-    abrirAba("operacao");
+    abas.marcar(aba);
+    resultados.hidden = true;
+    desenharDia(); // um erro aqui é tratado por quem está carregando
   }
 
   // ---------------------------------------------------------------- Block Monitor
@@ -1115,7 +1146,7 @@
   function abrirBlockMonitor(painel) {
     painel.innerHTML = `
       <div id="fs-entrada">
-        <label id="fs-soltar">
+        <label id="fs-soltar" data-dica="Solte ou clique para escolher. SPX em CSV ou ZIP, um ou mais; ofensores em CSV. Tudo é lido só neste navegador.">
           <input id="fs-arquivos" type="file" accept=".csv,.zip" multiple>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/></svg>
           <strong id="fs-chamada"></strong>
@@ -1148,11 +1179,63 @@
     let naTela = null; // arquivos e dica do resultado que está na tela
     let fila = Promise.resolve();
 
-    function avisar(texto) {
+    let etapa = "", feito = 0; // para o diagnóstico: o que estava sendo feito
+
+    // Só dados técnicos: nada de nome, ID, AT, Agency ou nome de arquivo. A
+    // mensagem de um erro inesperado fica de fora porque pode citar um dado
+    function diagnostico(erro) {
+      const navegador = (navigator.userAgent.match(/(Edg|Chrome|Firefox|Version)\/\d+/) || ["desconhecido"])[0].replace("/", " ");
+      const contar = (teste) => itens.filter(teste).length;
+      const mega = itens.reduce((soma, i) => soma + i.arquivo.size, 0) / 1048576;
+      const linhas = [
+        `FleetSystems ${VERSAO} · Block Monitor · ${navegador}`,
+        `Arquivos: ${itens.length} (SPX ${contar((i) => i.tipo === "spx")}, ofensores ${contar((i) => i.tipo === "top")}, recusados ${contar((i) => !i.tipo)}; ` +
+          `ZIP ${contar((i) => /\.zip$/i.test(i.arquivo.name))}) · ${decimal(mega)} MB`,
+        `Etapa: ${etapa}${etapa === "leitura do SPX" ? `, ${feito}%` : ""}`,
+      ];
+      if (erro instanceof Falha) linhas.push(`Erro previsto: ${erro.tecnico}`);
+      else {
+        linhas.push(`Erro inesperado: ${erro instanceof Error ? erro.constructor.name : "desconhecido"}`);
+        // Da pilha, só função, linha e coluna do nosso script
+        const pilha = String((erro && erro.stack) || "").split("\n")
+          .map((l) => l.match(/^\s*at (?:([\w$.<> ]+) \()?\S*script\.js[^:]*:(\d+):(\d+)\)?$/)).filter(Boolean).slice(0, 5);
+        for (const [, funcao, linha, coluna] of pilha) linhas.push(`  em ${funcao || "(sem nome)"}, linha ${linha}:${coluna}`);
+      }
+      return linhas.join("\n");
+    }
+
+    function avisar(texto, erro) {
       const faixa = criar("div", "fs-faixa fs-atencao");
       faixa.setAttribute("role", "alert");
       faixa.appendChild(criar("strong", "", texto));
+      const conteudoCopiado = diagnostico(erro);
+      const botao = criar("button", "fs-copiar", "Copiar diagnóstico");
+      botao.type = "button";
+      const ficou = criar("span");
+      ficou.setAttribute("role", "status");
+      const previa = criar("pre", "", conteudoCopiado);
+      previa.hidden = true;
+      botao.addEventListener("click", async () => {
+        previa.hidden = false; // mostra exatamente o que foi copiado
+        try {
+          await navigator.clipboard.writeText(conteudoCopiado);
+          ficou.textContent = "Copiado. Só dados técnicos:";
+        } catch (falhou) { // o navegador ou o portal não deixou
+          getSelection().selectAllChildren(previa);
+          ficou.textContent = "Aperte Ctrl+C para copiar:";
+        }
+      });
+      const linha = criar("div", "fs-diagnostico");
+      linha.append(botao, ficou);
+      faixa.append(linha, previa);
       resultado.replaceChildren(faixa);
+    }
+
+    function falhou(erro, onde) {
+      if (onde) etapa = onde;
+      limparTela();
+      desenharEntrada(false);
+      avisar(erro instanceof Falha ? erro.message : "Erro inesperado.", erro);
     }
 
     function desenharEntrada(pronto, dica) {
@@ -1169,10 +1252,9 @@
         tirar.setAttribute("aria-label", "Remover " + item.arquivo.name);
         tirar.addEventListener("click", () => { itens = itens.filter((i) => i !== item); atualizar(); });
         ficha.append(criar("b", "", { spx: "SPX", top: "Ofensores" }[item.tipo] || "?"), criar("span", "", item.arquivo.name), tirar);
-        ficha.title = item.arquivo.name;
+        comDica(ficha, item.arquivo.name + (item.tipo === "spx" && dica ? ". " + dica : ""));
         return ficha;
       }));
-      escolhidos.appendChild(info(dica || "Os arquivos são lidos só neste navegador. Nada é enviado nem guardado."));
     }
 
     // Com um resultado na tela, ele fica ofuscado e sem clique durante a carga
@@ -1184,6 +1266,7 @@
     }
     function progresso(fracao, numero, total) {
       const valor = Math.min(99, Math.floor(fracao * 100)); // 100% só quando o resultado aparece
+      feito = valor;
       trilho.firstElementChild.style.width = valor + "%";
       trilho.setAttribute("aria-valuenow", valor);
       painel.querySelector("#fs-porcento").textContent = valor + "%";
@@ -1214,7 +1297,8 @@
       if (recusado || !spx.length || !top10) {
         limparTela();
         desenharEntrada(false);
-        if (recusado) avisar(`${recusado.arquivo.name}: ${recusado.motivo}`);
+        etapa = "escolha dos arquivos";
+        if (recusado) avisar(`${recusado.arquivo.name}: ${recusado.motivo}`, new Falha(recusado.motivo));
         return;
       }
 
@@ -1223,22 +1307,23 @@
       carregar(true);
       conteudo.scrollTop = 0;
       try {
+        etapa = "lista de ofensores";
         const top = await lerTop10(top10.arquivo);
+        if (velha()) return;
+        etapa = "leitura do SPX";
         const lido = await lerSpx(spx, (...p) => { if (!velha()) progresso(...p); }, velha);
         if (velha()) return;
         const quando = (f) => new Date(f.lastModified).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
         const dica = lido.csvs > 1
-          ? `${lido.repetidas} AT(s) repetida(s) entre os arquivos: vale a do mais recente. Ordem: ${lido.ordem.map((f) => `${f.name} (${quando(f)})`).join(", ")}. Nada é enviado nem guardado.`
+          ? `${lido.repetidas} AT(s) repetida(s) entre os arquivos: vale a do mais recente. Ordem: ${lido.ordem.map((f) => `${f.name} (${quando(f)})`).join(", ")}.`
           : "";
-        mostrarComFiltros(resultado, lido.ats, top);
+        etapa = "montagem da tela";
+        mostrarComFiltros(resultado, lido.ats, top, falhou);
         naTela = { itens, dica };
         carregar(false);
         desenharEntrada(true, dica);
       } catch (erro) {
-        if (velha()) return;
-        limparTela();
-        desenharEntrada(false);
-        avisar(erro instanceof Falha ? erro.message : "Erro inesperado na análise.");
+        if (!velha()) falhou(erro);
       }
     }
 
@@ -1270,7 +1355,7 @@
 
   // ---------------------------------------------------------------- mini apps
   // Para criar outro mini app, acrescente um item aqui. O cartão na tela
-  // inicial, o título e o botão Voltar aparecem sozinhos.
+  // inicial, o título, o botão Voltar e a ajuda aparecem sozinhos.
 
   const MINI_APPS = [
     {
@@ -1278,6 +1363,14 @@
       descricao: "Ofensores e resultados da operação",
       icone: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z"/><path d="M12 7.5v5.5M12 16.4v.1"/></svg>`,
       abrir: abrirBlockMonitor,
+      tutorial: [
+        ["Baixe os arquivos", "No SPX, exporte as atribuições (ATs) dos dias que quer ver. Na planilha de ofensores, abra a aba top_10 e use Arquivo > Fazer download > CSV."],
+        ["Solte os arquivos", "Arraste tudo junto para a janela. Pode ser CSV ou ZIP, um ou vários. Se a mesma AT estiver em dois arquivos, vale o mais recente."],
+        ["Veja o dia em Operação", "Escolha a data. O número vermelho mostra quantos ofensores há no dia. Abaixo ficam os cartões de cada ofensor e as tabelas, que abrem com um clique."],
+        ["Veja a evolução em Resultados", "Escolha o período e agrupe por dia, semana ou mês. Coluna mais clara é semana ou mês incompleto. Dá para carregar cerca de 3 meses de uma vez."],
+        ["Filtre", "Hub e Agency valem para as duas abas. Tabelas com mais de 10 linhas têm busca."],
+      ],
+      significados: SIGNIFICADOS,
     },
   ];
 
@@ -1303,17 +1396,18 @@
           <span id="fs-marca-topo">Shopee | Fleet
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4.5l3.5 3.8V17h-8z"/><circle cx="7" cy="17.5" r="2.2"/><circle cx="17.5" cy="17.5" r="2.2"/></svg>
           </span>
+          <button id="fs-ajuda-btn" type="button" aria-label="Ajuda" data-dica="Tutorial e significado dos números.">?</button>
           <button id="fs-tema" type="button">
             <svg class="fs-sol" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.3M12 19.2v2.3M2.5 12h2.3M19.2 12h2.3M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
             <svg class="fs-lua" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z"/></svg>
           </button>
-          <button id="fs-close-btn" type="button" title="Fechar" aria-label="Fechar">&times;</button>
+          <button id="fs-close-btn" type="button" data-dica="Fecha e apaga os dados da tela." aria-label="Fechar">&times;</button>
         </div>
       </div>
       <div id="fs-corpo">
         <div id="fs-menu">
           <button id="fs-todas" type="button"><span>Todas</span><span>${MINI_APPS.length}</span></button>
-          <div id="fs-credito"><strong>FleetSystems V0.2</strong><span>by Gilberto.Oliveira</span><span>LRN-04</span></div>
+          <div id="fs-credito"><strong>FleetSystems ${VERSAO}</strong><span>by Gilberto.Oliveira</span><span>LRN-04</span></div>
         </div>
         <div id="fs-content">
           <div id="fs-inicio">
@@ -1355,6 +1449,7 @@
         const topo = criar("div", "fs-tela-topo");
         const voltar = criar("button", "fs-voltar", "← Voltar");
         voltar.type = "button";
+        comDica(voltar, "Volta às ferramentas sem perder o resultado.");
         voltar.addEventListener("click", () => { mostrarTela(inicio); cartao.focus(); });
         topo.append(voltar, criar("h1", "", app.nome));
         const painel = criar("div");
@@ -1373,7 +1468,7 @@
   function aplicarTema(tema) {
     janela.dataset.tema = tema;
     const texto = tema === "claro" ? "Mudar para o modo escuro" : "Mudar para o modo claro";
-    pegar("fs-tema").title = texto;
+    comDica(pegar("fs-tema"), texto + ".");
     pegar("fs-tema").setAttribute("aria-label", texto);
   }
   let temaGuardado = null;
@@ -1385,6 +1480,77 @@
     aplicarTema(novo);
     try { localStorage.setItem("fs-tema", novo); } catch (erro) { /* vale só até fechar */ }
   });
+
+  // Ajuda: tutorial e significado dos números de cada mini app
+  function abrirAjuda() {
+    if (pegar("fs-ajuda") || pegar("fs-aviso")) return;
+    const ajuda = criar("div");
+    ajuda.id = "fs-ajuda";
+    ajuda.setAttribute("role", "dialog");
+    ajuda.setAttribute("aria-label", "Ajuda");
+    const caixa = criar("div");
+    const fechar = criar("button", "fs-voltar", "← Fechar ajuda");
+    fechar.type = "button";
+    caixa.appendChild(fechar);
+    for (const app of MINI_APPS) {
+      caixa.appendChild(criar("h2", "", "Como usar o " + app.nome));
+      const passos = criar("ol");
+      for (const [titulo, texto] of app.tutorial || []) {
+        const passo = criar("li");
+        passo.append(criar("strong", "", titulo), criar("span", "", texto));
+        passos.appendChild(passo);
+      }
+      caixa.append(passos, criar("h2", "", "O que significa cada número"));
+      const lista = criar("dl");
+      for (const [nome, texto] of Object.entries(app.significados || {})) lista.append(criar("dt", "", nome), criar("dd", "", texto));
+      caixa.appendChild(lista);
+    }
+    caixa.append(criar("h2", "", "Dicas"),
+      criar("p", "", "Pare o mouse por 1 segundo sobre um botão ou número para ver o que ele faz. Se aparecer um erro, use Copiar diagnóstico e mande o texto para quem cuida da ferramenta."),
+      criar("h2", "", "Instalar em outro computador"));
+    const instalar = criar("a", "", "Abrir o passo a passo de instalação");
+    instalar.href = baseUrl + "instalar.html";
+    instalar.target = "_blank";
+    instalar.rel = "noopener noreferrer";
+    caixa.appendChild(instalar);
+    ajuda.appendChild(caixa);
+    const corpo = pegar("fs-corpo");
+    const sair = () => {
+      ajuda.remove();
+      corpo.inert = false;
+      pegar("fs-ajuda-btn").focus();
+    };
+    fechar.addEventListener("click", sair);
+    ajuda.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); sair(); }
+    });
+    corpo.inert = true;
+    janela.appendChild(ajuda);
+    fechar.focus();
+  }
+  pegar("fs-ajuda-btn").addEventListener("click", () => {
+    const aberta = pegar("fs-ajuda");
+    if (aberta) aberta.querySelector("button").click();
+    else abrirAjuda();
+  });
+
+  // Dicas: aparecem quando o mouse para 1 segundo sobre algo com data-dica
+  let esperaDica = 0, alvoDica = null;
+  function largarDica() {
+    clearTimeout(esperaDica);
+    if (alvoDica) esconderDica();
+    alvoDica = null;
+  }
+  fundo.addEventListener("mouseover", (e) => {
+    const alvo = e.target.closest("[data-dica]");
+    if (alvo === alvoDica) return;
+    largarDica();
+    if (!alvo) return;
+    alvoDica = alvo;
+    esperaDica = setTimeout(() => { if (alvo.isConnected) mostrarDica(alvo, [alvo.dataset.dica]); }, 1000);
+  });
+  fundo.addEventListener("mouseleave", largarDica);
+  for (const evento of ["mousedown", "keydown", "scroll", "dragover"]) fundo.addEventListener(evento, largarDica, true);
 
   // Aviso do primeiro acesso. O navegador guarda só a marca de "já vi"
   const MARCA_AVISO = "fs-aviso-visto";
@@ -1398,18 +1564,21 @@
         <h2 id="fs-aviso-titulo">Seus dados ficam com você</h2>
         <p>Os arquivos são lidos só neste navegador. Nada é enviado nem salvo. Ao fechar, tudo some.</p>
         <button type="button">Entendi</button>
+        <button type="button" class="fs-secundario">Ver tutorial</button>
       </div>
     `;
     const corpo = pegar("fs-corpo");
     corpo.inert = true;
     janela.appendChild(aviso);
-    const entendi = aviso.querySelector("button");
-    entendi.addEventListener("click", () => {
+    const [entendi, verTutorial] = aviso.querySelectorAll("button");
+    const fecharAviso = () => {
       try { localStorage.setItem(MARCA_AVISO, "1"); } catch (erro) { /* sem a marca, o aviso volta na próxima vez */ }
       aviso.remove();
       corpo.inert = false;
       conteudo.querySelector(".fs-app").focus();
-    });
+    };
+    entendi.addEventListener("click", fecharAviso);
+    verTutorial.addEventListener("click", () => { fecharAviso(); abrirAjuda(); });
     entendi.focus();
   }
 

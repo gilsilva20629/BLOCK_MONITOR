@@ -12,6 +12,8 @@ Todas as alterações notáveis deste projeto são registradas neste arquivo.
   * Aba **Resultados:** evolução por dia, semana ou mês, com gráficos, participação das Agencies, ofensores do período e comparação com o período anterior.
   * Filtros de Hub e Agency nas duas abas, e busca nas tabelas com mais de 10 linhas.
   * Leitura aos poucos, com barra de carregamento e opção de cancelar. Aguenta cerca de 3 meses de uma vez.
+  * Página de primeiro uso (`V0.2/instalar.html`), ajuda no botão **?** e dicas ao parar o mouse por 1 segundo.
+  * Botão **Copiar diagnóstico** junto das mensagens de erro, só com dados técnicos. Nada é enviado sozinho.
   * IDs de até 7 dígitos em notação científica são completados com zeros. Driver ID `0` significa AT sem motorista.
   * Tela inicial com os mini apps em cartões, modo claro e escuro, e aviso de privacidade no primeiro acesso. O navegador guarda só o tema e a marca de aviso visto.
 * **Monitor em Python (v0.2):** cruza a aba `top_10` com as ATs de hoje no SPX, pelo Driver ID.

@@ -2,11 +2,12 @@
 
 O Block Monitor verifica se um motorista da lista de ofensores de performance foi escalado para uma AT de hoje no SPX e pode avisar por e-mail.
 
-O repositório tem duas partes independentes:
+O repositório tem três partes independentes:
 
 | Parte | O que faz hoje | Arquivos |
 |---|---|---|
 | **Monitor em Python** (v0.2) | Cruza a lista de ofensores com as ATs do dia e gera os alertas | `monitor_spx.py` e módulos |
+| **FleetSystems** (V0.2) | Abre sobre o portal com o mini app Block Monitor: lê os arquivos exportados e mostra ofensores, operação do dia e evolução. Nada é enviado nem salvo | `V0.2/` |
 | **Favorito do navegador** (V0.1) | Abre uma janela com o título sobre o portal. Ainda não mostra dados | `script.js`, `style.css`, `V0.1/` |
 
 **Autor:** Gilberto Oliveira (`LNR-04`)
@@ -29,10 +30,19 @@ BLOCK_MONITOR/
 ├── script.js           # Favorito: versão de trabalho
 ├── style.css           # Favorito: estilos
 ├── V0.1/               # Favorito: versão publicada
+├── V0.2/               # FleetSystems com o Block Monitor e a página de primeiro uso
 └── docs/               # Documentação
 ```
 
 Estas pastas ficam só no computador e nunca vão para o Git: `dados/`, `logs/`, `perfil_navegador/`, `diagnostico/`, `img/`, `env/` e `docs/context/`.
+
+---
+
+## 🧩 FleetSystems V0.2
+
+* **Primeiro uso:** siga o passo a passo em <https://gilsilva20629.github.io/BLOCK_MONITOR/V0.2/instalar.html>.
+* **Tutorial:** botão **?** no topo da janela.
+* **Testar sem o portal:** abra `V0.2/index.html`.
 
 ---
 
